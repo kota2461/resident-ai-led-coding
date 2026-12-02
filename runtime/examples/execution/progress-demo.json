@@ -1,0 +1,314 @@
+{
+  "project_id": "execution-demo",
+  "scope_revision": "v1",
+  "snapshot_id": "execution-demo:28",
+  "as_of": "2026-12-01T04:21:12.407131Z",
+  "source_last_updated_at": "2026-12-01T04:21:12.399982Z",
+  "source_sequence": 28,
+  "sync_state": "snapshot",
+  "checks": [
+    {
+      "assignments": {
+        "implementer": {
+          "assigned_by": "admin",
+          "assigned_revision": 1,
+          "attempt_id": "attempt-implementer",
+          "check_id": "check-empty-state",
+          "check_revision": 1,
+          "created_at": "2026-12-01T04:21:11.849045Z",
+          "operation_id": "op-implementer",
+          "owner_generation": 1,
+          "principal_id": "implementer-a",
+          "project_id": "execution-demo",
+          "record_sequence": 3,
+          "role": "implementer",
+          "session_id": "78c16e80-dc22-44ff-a21f-6d1aebf1736e",
+          "task_id": "task-implementer"
+        },
+        "verifier": {
+          "assigned_by": "admin",
+          "assigned_revision": 1,
+          "attempt_id": "attempt-verifier",
+          "check_id": "check-empty-state",
+          "check_revision": 1,
+          "created_at": "2026-12-01T04:21:11.855985Z",
+          "operation_id": "op-verifier",
+          "owner_generation": 1,
+          "principal_id": "verifier-b",
+          "project_id": "execution-demo",
+          "record_sequence": 4,
+          "role": "verifier",
+          "session_id": "ab6e45d9-afd7-48ae-ab16-184e5a79dd1a",
+          "task_id": "task-verifier"
+        }
+      },
+      "baseline": {
+        "contract_revision": "v1",
+        "spec_revision": "v1",
+        "target_revision": "demo-v2"
+      },
+      "blockers": [],
+      "check_id": "check-empty-state",
+      "check_revision": 2,
+      "contributors": [
+        "implementer-a"
+      ],
+      "criterion_id": "criterion-empty",
+      "criterion_revision": "v1",
+      "dependencies": [],
+      "dependency_blockers": [],
+      "display_status": "verified",
+      "entity_id": "mock-list",
+      "entity_label": "架空の一覧機能",
+      "entity_type": "feature",
+      "execution": {
+        "command_id": "check-json",
+        "command_revision": "v1",
+        "current": true,
+        "duration_ms": 76,
+        "environment": {
+          "os": "Linux",
+          "python": "3.12.14",
+          "runner_version": "0.3"
+        },
+        "error": "",
+        "exit_code": 0,
+        "finished_at": "2026-12-01T04:21:12.285792Z",
+        "manifest_sha256": "11e6dbf64689579cb6d8e45524106139c6ac629faafadf0eb95279564cf15b29",
+        "result_accepted_current": true,
+        "run_id": "run-good",
+        "run_ref": "/v1/runs?project_id=execution-demo&run_id=run-good",
+        "runner_principal_id": "runner-service",
+        "stale_reasons": [],
+        "started_at": "2026-12-01T04:21:12.209275Z",
+        "state": "passed",
+        "stderr": {
+          "evidence_id": "run-good:stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size": 0,
+          "total_bytes": 0,
+          "truncated": false
+        },
+        "stdout": {
+          "evidence_id": "run-good:stdout",
+          "sha256": "670a2b5e4e5d974e2a43363e0fc1aabb64818c6e76ea449518e6d6729e3944a6",
+          "size": 137,
+          "total_bytes": 137,
+          "truncated": false
+        }
+      },
+      "expected_result": "固定したJSONのempty_stateが文字列\"empty\"である（デモ条件）",
+      "history_counts": {
+        "assignments": 2,
+        "blocker_events": 0,
+        "definitions": 2,
+        "inspections": 2,
+        "reports": 2,
+        "run_inspections": 2,
+        "run_results": 2,
+        "runs": 2,
+        "verifications": 2
+      },
+      "method": "independent_rerun",
+      "next_action": null,
+      "project_id": "execution-demo",
+      "required": true,
+      "requirement_id": "req-empty",
+      "secondary_check": {
+        "accepted_current": true,
+        "attempt_id": "attempt-verifier",
+        "based_on_report_id": "report-good",
+        "baseline": {
+          "contract_revision": "v1",
+          "spec_revision": "v1",
+          "target_revision": "demo-v2"
+        },
+        "check_id": "check-empty-state",
+        "check_revision": 2,
+        "created_at": "2026-12-01T04:21:12.399907Z",
+        "criterion_id": "criterion-empty",
+        "criterion_revision": "v1",
+        "current": true,
+        "findings": "固定した実物と登録検査の終了結果・ログを照合",
+        "inspection_receipt_id": "ed3d9a90-a03e-4130-a52f-5c87377d6eda",
+        "method": "independent_rerun",
+        "not_applicable_reason": null,
+        "observed_result": "pass",
+        "operation_id": "op-verifier",
+        "owner_generation": 1,
+        "principal_id": "verifier-b",
+        "project_id": "execution-demo",
+        "reasons": [],
+        "record_sequence": 19,
+        "report_id": "report-good",
+        "result": "pass",
+        "review_evidence": [
+          {
+            "evidence_id": "note-good",
+            "sha256": "8daf56a5165b7d1dfdd7d1023be51d89f3a89c8e6cac6c619f8dc96c5450de8b",
+            "size": 251
+          }
+        ],
+        "review_evidence_ids": [
+          "note-good"
+        ],
+        "run_id": "run-good",
+        "run_inspection_receipt_id": "ad6224a5-5413-4f8a-8b23-07c7b9918eda",
+        "scope_revision": "v1",
+        "session_id": "ab6e45d9-afd7-48ae-ab16-184e5a79dd1a",
+        "task_id": "task-verifier",
+        "verification_id": "verification-good"
+      },
+      "self_report": {
+        "accepted_current": true,
+        "artifact_ids": [
+          "artifact-good"
+        ],
+        "artifacts": [
+          {
+            "evidence_id": "artifact-good",
+            "sha256": "21d7f055a4eeb47602b321c25fb4aa72cf9a1b71243e69092747da2d32eafd6c",
+            "size": 24
+          }
+        ],
+        "attempt_id": "attempt-implementer",
+        "baseline": {
+          "contract_revision": "v1",
+          "spec_revision": "v1",
+          "target_revision": "demo-v2"
+        },
+        "check_id": "check-empty-state",
+        "check_revision": 2,
+        "check_revisions": {},
+        "claim": "pass",
+        "created_at": "2026-12-01T04:21:12.145541Z",
+        "criterion_id": "criterion-empty",
+        "criterion_revision": "v1",
+        "current": true,
+        "invalidated_dependents": [],
+        "not_applicable_reason": null,
+        "operation_id": "op-implementer",
+        "owner_generation": 1,
+        "principal_id": "implementer-a",
+        "project_id": "execution-demo",
+        "reasons": [],
+        "record_sequence": 13,
+        "report_id": "report-good",
+        "scope_revision": "v1",
+        "session_id": "78c16e80-dc22-44ff-a21f-6d1aebf1736e",
+        "status": "submitted",
+        "summary": "架空の実装担当の申告",
+        "task_id": "task-implementer"
+      },
+      "stage": "test",
+      "stale_reasons": [],
+      "tags": [],
+      "dependency_blockers_total": 0,
+      "blockers_total": 0,
+      "blockers_has_more": false,
+      "truncated_fields": [
+        "secondary_check.review_evidence.metadata",
+        "self_report.artifacts.metadata"
+      ],
+      "history_ref": "/v1/history?project_id=execution-demo&check_id=check-empty-state"
+    }
+  ],
+  "summary": {
+    "required_total": 1,
+    "verified": 1,
+    "not_applicable": 0,
+    "denominator": 1,
+    "percent": 100.0,
+    "complete": true,
+    "status_counts": {
+      "not_started": 0,
+      "in_progress": 0,
+      "review_pending": 0,
+      "verified": 1,
+      "changes_requested": 0,
+      "blocked": 0,
+      "stale": 0,
+      "not_applicable": 0
+    },
+    "self_submitted": 1,
+    "not_applicable_requested": 0
+  },
+  "optional_summary": {
+    "required_total": 0,
+    "verified": 0,
+    "not_applicable": 0,
+    "denominator": 0,
+    "percent": null,
+    "complete": false,
+    "status_counts": {
+      "not_started": 0,
+      "in_progress": 0,
+      "review_pending": 0,
+      "verified": 0,
+      "changes_requested": 0,
+      "blocked": 0,
+      "stale": 0,
+      "not_applicable": 0
+    },
+    "self_submitted": 0,
+    "not_applicable_requested": 0
+  },
+  "entities": [
+    {
+      "entity_id": "mock-list",
+      "entity_label": "架空の一覧機能",
+      "entity_type": "feature",
+      "check_ids": [
+        "check-empty-state"
+      ],
+      "summary": {
+        "required_total": 1,
+        "verified": 1,
+        "not_applicable": 0,
+        "denominator": 1,
+        "percent": 100.0,
+        "complete": true,
+        "status_counts": {
+          "not_started": 0,
+          "in_progress": 0,
+          "review_pending": 0,
+          "verified": 1,
+          "changes_requested": 0,
+          "blocked": 0,
+          "stale": 0,
+          "not_applicable": 0
+        },
+        "self_submitted": 1,
+        "not_applicable_requested": 0
+      },
+      "optional_summary": {
+        "required_total": 0,
+        "verified": 0,
+        "not_applicable": 0,
+        "denominator": 0,
+        "percent": null,
+        "complete": false,
+        "status_counts": {
+          "not_started": 0,
+          "in_progress": 0,
+          "review_pending": 0,
+          "verified": 0,
+          "changes_requested": 0,
+          "blocked": 0,
+          "stale": 0,
+          "not_applicable": 0
+        },
+        "self_submitted": 0,
+        "not_applicable_requested": 0
+      }
+    }
+  ],
+  "projection_limits": {
+    "text_utf8_bytes": 2000,
+    "blockers_shown": 5,
+    "blocker_text_utf8_bytes": 512,
+    "runtime_detail_bytes_per_row": 20480
+  },
+  "demo": true,
+  "exported_at": "2026-12-01T04:21:12.408190Z"
+}

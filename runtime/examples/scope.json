@@ -1,0 +1,78 @@
+{
+  "request_id": "scope-demo-v1",
+  "project_id": "demo",
+  "scope_revision": "v1",
+  "reason": "架空の導入例。実際のプロジェクトには条件とIDを置き換える",
+  "checks": [
+    {
+      "check_id": "check-mock",
+      "entity_id": "mock-demo",
+      "entity_label": "デモ一覧機能",
+      "entity_type": "feature",
+      "stage": "mock",
+      "requirement_id": "req-demo",
+      "criterion_id": "accept-mock",
+      "criterion_revision": "v1",
+      "expected_result": "提出JSONのempty_stateが文字列emptyである（モック用のデモ条件）",
+      "required": true,
+      "baseline": {
+        "target_revision": "demo-v1",
+        "spec_revision": "v1",
+        "contract_revision": "v1"
+      },
+      "dependencies": [],
+      "contributors": [
+        "implementer-a"
+      ],
+      "method": "artifact_inspection"
+    },
+    {
+      "check_id": "check-implementation",
+      "entity_id": "mock-demo",
+      "entity_label": "デモ一覧機能",
+      "entity_type": "feature",
+      "stage": "implementation",
+      "requirement_id": "req-demo",
+      "criterion_id": "accept-implementation",
+      "criterion_revision": "v1",
+      "expected_result": "この工程は別の実装・検査を必要とする未着手のデモ項目",
+      "required": true,
+      "baseline": {
+        "target_revision": "demo-v1",
+        "spec_revision": "v1",
+        "contract_revision": "v1"
+      },
+      "dependencies": [
+        "check-mock"
+      ],
+      "contributors": [
+        "implementer-a"
+      ],
+      "method": "artifact_inspection"
+    },
+    {
+      "check_id": "check-test",
+      "entity_id": "mock-demo",
+      "entity_label": "デモ一覧機能",
+      "entity_type": "feature",
+      "stage": "test",
+      "requirement_id": "req-demo",
+      "criterion_id": "accept-test",
+      "criterion_revision": "v1",
+      "expected_result": "この工程は別の実装・検査を必要とする未着手のデモ項目",
+      "required": true,
+      "baseline": {
+        "target_revision": "demo-v1",
+        "spec_revision": "v1",
+        "contract_revision": "v1"
+      },
+      "dependencies": [
+        "check-implementation"
+      ],
+      "contributors": [
+        "implementer-a"
+      ],
+      "method": "artifact_inspection"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "project_id": "execution-example",
+  "check_id": "check-empty-state",
+  "check_revision": 1,
+  "owner_generation": 1,
+  "request_id": "verify-run-v1",
+  "attempt_id": "attempt-verifier",
+  "report_id": "report-v1",
+  "run_id": "run-v1",
+  "verification_id": "verification-v1",
+  "result": "pass",
+  "method": "independent_rerun",
+  "findings": "取得した対象JSONと登録検査の結果およびログを実際に照合した場合のみ送信する",
+  "observed_result": "終了0とログのok=trueを確認した場合のみ送信する",
+  "review_evidence_ids": [
+    "note-v1"
+  ]
+}

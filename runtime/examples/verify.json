@@ -1,0 +1,17 @@
+{
+  "request_id": "verify-mock-v1",
+  "project_id": "demo",
+  "check_id": "check-mock",
+  "check_revision": 1,
+  "owner_generation": 1,
+  "attempt_id": "attempt-verifier-1",
+  "verification_id": "verification-mock-v1",
+  "report_id": "report-mock-v1",
+  "result": "pass",
+  "method": "artifact_inspection",
+  "findings": "この文章は記入例。実際の確認結果・差異・残件へ置き換えてから提出する",
+  "observed_result": "記入例: empty_stateがempty。実装や動作検査についての合格ではない",
+  "review_evidence_ids": [
+    "note-mock-v1"
+  ]
+}

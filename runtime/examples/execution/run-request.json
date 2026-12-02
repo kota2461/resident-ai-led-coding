@@ -1,0 +1,15 @@
+{
+  "project_id": "execution-example",
+  "check_id": "check-empty-state",
+  "check_revision": 1,
+  "owner_generation": 1,
+  "request_id": "request-run-v1",
+  "attempt_id": "attempt-verifier",
+  "report_id": "report-v1",
+  "run_id": "run-v1",
+  "command_id": "check-json",
+  "command_revision": "v1",
+  "input_bindings": {
+    "input/result.json": "artifact-v1"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "request_id": "scope-example-v1",
+  "project_id": "execution-example",
+  "scope_revision": "v1",
+  "reason": "登録検査の試運転用スコープ",
+  "checks": [
+    {
+      "check_id": "check-empty-state",
+      "entity_id": "mock-list",
+      "entity_label": "登録検査のサンプル",
+      "entity_type": "feature",
+      "stage": "test",
+      "requirement_id": "req-empty",
+      "criterion_id": "criterion-empty",
+      "criterion_revision": "v1",
+      "expected_result": "固定JSONのempty_stateが文字列emptyである",
+      "required": true,
+      "baseline": {
+        "target_revision": "example-v1",
+        "spec_revision": "v1",
+        "contract_revision": "v1"
+      },
+      "dependencies": [],
+      "contributors": [
+        "implementer-a"
+      ],
+      "method": "independent_rerun",
+      "execution": {
+        "command_id": "check-json",
+        "command_revision": "v1"
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "request_id": "assign-example-verifier",
+  "project_id": "execution-example",
+  "check_id": "check-empty-state",
+  "role": "verifier",
+  "principal_id": "verifier-b",
+  "task_id": "task-verifier",
+  "operation_id": "op-verifier",
+  "attempt_id": "attempt-verifier"
+}

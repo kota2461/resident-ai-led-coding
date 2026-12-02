@@ -1,0 +1,101 @@
+{
+  "template_only": true,
+  "schema_version": 2,
+  "document_revision": "shared-dev-context-v0.2",
+  "description": "未記入の作業パケット構造例。実装済みAPIやJSON Schemaではなく、連絡帳v0.1のPOST /messages入力形式でもありません。nullや空配列は未設定であり、N/Aや免除を意味しません。",
+  "checklist_spec_ref": "../CHECKLIST_VERIFICATION_SPEC.md",
+  "task_id": null,
+  "project_id": null,
+  "scope_revision": null,
+  "entities": [],
+  "mock_ids": [],
+  "check_ids": [],
+  "goal": null,
+  "assignments": {
+    "implementer": {
+      "agent_label": null,
+      "principal_id": null,
+      "identity_authority_ref": null,
+      "owner_generation": null
+    },
+    "verifier": {
+      "agent_label": null,
+      "principal_id": null,
+      "identity_authority_ref": null,
+      "owner_generation": null
+    }
+  },
+  "workflow_state": "draft",
+  "hold_reason": null,
+  "baselines": {
+    "shared_context_revision": "shared-dev-context-v0.2",
+    "spec_ref": null,
+    "spec_revision": null,
+    "architecture_ref": null,
+    "architecture_revision": null,
+    "mock_spec_ref": null,
+    "mock_spec_revision": null,
+    "base_commit": null,
+    "artifact_set_id": null,
+    "artifact_manifest_ref": null,
+    "contracts": [],
+    "requirements": [],
+    "criteria": []
+  },
+  "scope": {
+    "editable_paths": [],
+    "shared_paths_and_owners": [],
+    "out_of_scope": []
+  },
+  "dependencies": [],
+  "monitored_targets": {
+    "artifacts": [],
+    "contracts": [],
+    "dependencies": []
+  },
+  "available_mocks": [],
+  "execution": {
+    "runtime_target": null,
+    "workspace_ref": null,
+    "checkout_ref": null,
+    "action_type": null,
+    "action_ref": null,
+    "resource_assignments": {},
+    "credential_profile_ref": null,
+    "network_profile_ref": null,
+    "allowed_data_profile_ref": null,
+    "limits_profile_ref": null,
+    "operation_id": null,
+    "output_ref": null
+  },
+  "acceptance_criteria": [
+    {
+      "check_id": null,
+      "entity_id": null,
+      "entity_type": null,
+      "stage": null,
+      "requirement_id": null,
+      "requirement_revision": null,
+      "criterion_id": null,
+      "criterion_revision": null,
+      "required": null,
+      "behavior": null,
+      "self_verification": null,
+      "secondary_check_methods": [],
+      "expected_result": null,
+      "evidence_requirements": [],
+      "dependency_check_ids": []
+    }
+  ],
+  "unresolved_questions": [],
+  "report_ref": null,
+  "checklist_ref": null,
+  "checklist_snapshot_id": null,
+  "template_notes": [
+    "schema_versionはこの構造例の版であり、導入済みサービスの受付仕様を表しません。",
+    "同じcheck_idに複数のtask_idやattempt_idが関係しても、確認項目を二重計上しません。",
+    "principal_idの文字列を記入するだけでは認証や独立確認は成立しません。担当サービスが認証済み主体と割当を照合します。",
+    "二次確認は実物確認、証拠照合、必要な独立再実行から選び、全テストの二度実行を一律に要求しません。",
+    "自己申告、独立した二次確認、表示用の派生状態はCHECKLIST_RECORD.template.jsonのように分けて記録します。"
+  ]
+}

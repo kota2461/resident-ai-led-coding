@@ -1,0 +1,205 @@
+{
+  "template_only": true,
+  "schema_version": 2,
+  "document_revision": "shared-dev-context-v0.2",
+  "description": "1確認項目の未記入構造例。実装済みAPI、実行設定、JSON Schemaではありません。連絡帳v0.1のPOST /messagesへ送信する形式でもありません。null・空配列は未設定であり、合格、N/A、免除を意味しません。",
+  "checklist_spec_ref": "../CHECKLIST_VERIFICATION_SPEC.md",
+  "project_id": null,
+  "entity": {
+    "id": null,
+    "type": null,
+    "label": null
+  },
+  "scope_revision": null,
+  "check_id": null,
+  "stage": null,
+  "requirement": {
+    "id": null,
+    "revision": null,
+    "ref": null
+  },
+  "criterion": {
+    "id": null,
+    "revision": null,
+    "ref": null,
+    "behavior": null,
+    "expected_result": null
+  },
+  "required": null,
+  "assignments": {
+    "implementer": {
+      "agent_label": null,
+      "principal_id": null,
+      "identity_authority_ref": null,
+      "owner_generation": null
+    },
+    "verifier": {
+      "agent_label": null,
+      "principal_id": null,
+      "identity_authority_ref": null,
+      "owner_generation": null
+    }
+  },
+  "dependencies": [],
+  "monitored_targets": {
+    "artifacts": [],
+    "contracts": [],
+    "dependencies": []
+  },
+  "baselines": {
+    "snapshot_ref": null,
+    "spec_ref": null,
+    "spec_revision": null,
+    "architecture_ref": null,
+    "architecture_revision": null,
+    "mock_spec_ref": null,
+    "mock_spec_revision": null,
+    "code_commit": null,
+    "artifact_set_id": null,
+    "artifact_manifest_ref": null,
+    "artifact_manifest_revision": null,
+    "artifact_manifest_hash": null,
+    "contract_revisions": [],
+    "dependency_versions": []
+  },
+  "self_report": {
+    "report_id": null,
+    "status": "not_started",
+    "claim": null,
+    "principal_id": null,
+    "task_id": null,
+    "operation_id": null,
+    "attempt_id": null,
+    "owner_generation": null,
+    "reported_at": null,
+    "summary": null,
+    "not_applicable_reason": null,
+    "target_versions": {
+      "baseline_snapshot_ref": null,
+      "scope_revision": null,
+      "requirement_id": null,
+      "requirement_revision": null,
+      "criterion_id": null,
+      "criterion_revision": null,
+      "spec_revision": null,
+      "artifact_set_id": null,
+      "code_commit": null,
+      "contract_revisions": [],
+      "dependency_versions": []
+    },
+    "evidence_refs": []
+  },
+  "secondary_check": {
+    "verification_id": null,
+    "result": "pending",
+    "methods": [],
+    "principal_id": null,
+    "task_id": null,
+    "operation_id": null,
+    "attempt_id": null,
+    "owner_generation": null,
+    "run_id": null,
+    "based_on_report_id": null,
+    "checked_at": null,
+    "target_versions": {
+      "baseline_snapshot_ref": null,
+      "scope_revision": null,
+      "requirement_id": null,
+      "requirement_revision": null,
+      "criterion_id": null,
+      "criterion_revision": null,
+      "spec_revision": null,
+      "artifact_set_id": null,
+      "code_commit": null,
+      "contract_revisions": [],
+      "dependency_versions": []
+    },
+    "findings": null,
+    "not_applicable_reason": null,
+    "evidence_refs": []
+  },
+  "blockers": [],
+  "history": {
+    "self_report_refs": [],
+    "secondary_check_refs": [],
+    "scope_change_refs": []
+  },
+  "read_only_projection": {
+    "description": "担当サービスが導出する読み取り専用表示の形。著者がこの欄を編集しても判定を確定できません。このテンプレートには稼働中のサービスの結果は含まれません。",
+    "snapshot_id": null,
+    "as_of": null,
+    "source_last_updated_at": null,
+    "last_synced_at": null,
+    "sync_state": null,
+    "scope_revision": null,
+    "source_record_revision": null,
+    "display_status": "not_started",
+    "tags": [],
+    "secondary_check_current": null,
+    "stale_reasons": [],
+    "active_blocker_ids": [],
+    "next_action": null
+  },
+  "template_shapes": {
+    "description": "以下は空配列へ格納する値の構造説明であり、実在する証拠・依存・停止理由の記録ではありません。",
+    "evidence_ref": {
+      "evidence_id": null,
+      "artifact_set_id": null,
+      "artifact_manifest_ref": null,
+      "artifact_ref": null,
+      "artifact_revision": null,
+      "retrieval_ref": null,
+      "content_hash": {
+        "algorithm": null,
+        "value": null
+      },
+      "code_commit": null,
+      "document_revision": null,
+      "runner_principal_id": null,
+      "runner_id": null,
+      "run_id": null,
+      "criterion_id": null,
+      "criterion_revision": null,
+      "environment_ref": null,
+      "result_ref": null
+    },
+    "dependency": {
+      "project_id": null,
+      "scope_revision": null,
+      "check_id": null,
+      "required_condition": null,
+      "version_ref": null
+    },
+    "monitored_target": {
+      "kind": null,
+      "id": null,
+      "ref": null,
+      "revision": null,
+      "content_hash": null,
+      "relationship_to_criterion": null
+    },
+    "blocker": {
+      "blocker_id": null,
+      "reason_code": null,
+      "summary": null,
+      "responsible_principal_id": null,
+      "next_action": null,
+      "reported_at": null,
+      "resolved_at": null,
+      "source_ref": null
+    }
+  },
+  "template_notes": [
+    "schema_versionはこの構造例の版であり、導入済みサービスの受付仕様を表しません。",
+    "self_reportとsecondary_checkは、別々に受理・保持された不変の履歴から正本サービスが選択した記録の表示です。このJSON全体の上書きを提出APIとして扱いません。",
+    "確認項目の識別・集計は仕様書に従います。task_idやattempt_idの増加で同じ確認項目を二重計上しません。",
+    "requiredは未設定です。falseやN/Aとして集計せず、スコープを確定してから利用します。",
+    "認証principal、割当、担当世代、報告IDと試行IDの整合は担当サービスが実装側・確認側の両方について確認します。agent_labelの違いだけでは独立確認になりません。",
+    "self_reportとsecondary_checkは別の主体・権限で受理します。実装者が表示欄や判定欄を編集してもverifiedにはできません。",
+    "二次確認は実物確認、証拠照合、必要な独立再実行から選び、全テストの二度実行を一律に要求しません。",
+    "関連対象版が変わっても過去の報告・判定を消しません。履歴参照を保持し、現行版への有効性とstaleを別に導出します。",
+    "N/A申請は理由とスコープ版を必須とし、独立判定まではreview_pendingとN/A申請中タグで表示します。環境不足・証拠不足・未実装・時間不足をN/Aにしません。",
+    "証拠は固定した成果物集合と対象版へ結び付けます。取得先、存在する場合のハッシュ、runner/run ID、条件、環境、結果へたどれる参照を保持します。",
+    "完了は現行スコープの全必須項目と必要な依存が有効に確認された場合にのみ判定します。自己申告、単なるチェック印、古いスナップショットだけでは完了にしません。"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "request_id": "assign-example-implementer",
+  "project_id": "execution-example",
+  "check_id": "check-empty-state",
+  "role": "implementer",
+  "principal_id": "implementer-a",
+  "task_id": "task-implementer",
+  "operation_id": "op-implementer",
+  "attempt_id": "attempt-implementer"
+}

@@ -1,0 +1,10 @@
+{
+  "request_id": "assign-implementer-1",
+  "project_id": "demo",
+  "check_id": "check-mock",
+  "role": "implementer",
+  "principal_id": "implementer-a",
+  "task_id": "task-implementer-1",
+  "operation_id": "operation-implementer-1",
+  "attempt_id": "attempt-implementer-1"
+}

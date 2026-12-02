@@ -1,0 +1,399 @@
+{
+  "project_id": "demo",
+  "scope_revision": "v1",
+  "snapshot_id": "demo:17",
+  "as_of": "2026-11-30T14:01:30.911206Z",
+  "source_last_updated_at": "2026-11-30T14:01:30.905221Z",
+  "source_sequence": 17,
+  "sync_state": "snapshot",
+  "checks": [
+    {
+      "assignments": {
+        "implementer": null,
+        "verifier": null
+      },
+      "baseline": {
+        "contract_revision": "v1",
+        "spec_revision": "v1",
+        "target_revision": "demo-v1"
+      },
+      "blockers": [],
+      "check_id": "check-implementation",
+      "check_revision": 2,
+      "contributors": [
+        "implementer-a"
+      ],
+      "criterion_id": "accept-implementation",
+      "criterion_revision": "v1",
+      "dependencies": [
+        "check-mock"
+      ],
+      "dependency_blockers": [],
+      "display_status": "not_started",
+      "entity_id": "mock-demo",
+      "entity_label": "デモ一覧機能",
+      "entity_type": "feature",
+      "expected_result": "提出JSONのempty_stateが文字列\"empty\"である（デモ条件）",
+      "history_counts": {
+        "assignments": 0,
+        "blocker_events": 0,
+        "definitions": 2,
+        "inspections": 0,
+        "reports": 0,
+        "verifications": 0
+      },
+      "method": "artifact_inspection",
+      "next_action": "担当を確認し、作業と一次確認を進める。",
+      "project_id": "demo",
+      "required": true,
+      "requirement_id": "req-demo",
+      "secondary_check": {
+        "current": false,
+        "result": "pending",
+        "verification_id": null
+      },
+      "self_report": {
+        "claim": null,
+        "current": false,
+        "report_id": null,
+        "status": "not_started"
+      },
+      "stage": "implementation",
+      "stale_reasons": [],
+      "tags": [],
+      "dependency_blockers_total": 0,
+      "blockers_total": 0,
+      "blockers_has_more": false,
+      "truncated_fields": [],
+      "history_ref": "/v1/history?project_id=demo&check_id=check-implementation"
+    },
+    {
+      "assignments": {
+        "implementer": {
+          "assigned_by": "admin",
+          "assigned_revision": 1,
+          "attempt_id": "attempt-implementer",
+          "check_id": "check-mock",
+          "check_revision": 1,
+          "created_at": "2026-11-30T14:01:30.809658Z",
+          "operation_id": "operation-implementer",
+          "owner_generation": 1,
+          "principal_id": "implementer-a",
+          "project_id": "demo",
+          "record_sequence": 4,
+          "role": "implementer",
+          "session_id": "69b4d34d-1e3b-495e-8930-bf4960dd31b9",
+          "task_id": "task-implementer"
+        },
+        "verifier": {
+          "assigned_by": "admin",
+          "assigned_revision": 1,
+          "attempt_id": "attempt-verifier",
+          "check_id": "check-mock",
+          "check_revision": 1,
+          "created_at": "2026-11-30T14:01:30.814979Z",
+          "operation_id": "operation-verifier",
+          "owner_generation": 1,
+          "principal_id": "verifier-b",
+          "project_id": "demo",
+          "record_sequence": 5,
+          "role": "verifier",
+          "session_id": "83ed1705-b943-4137-b564-174324f0ce73",
+          "task_id": "task-verifier"
+        }
+      },
+      "baseline": {
+        "contract_revision": "v1",
+        "spec_revision": "v1",
+        "target_revision": "demo-v2"
+      },
+      "blockers": [],
+      "check_id": "check-mock",
+      "check_revision": 2,
+      "contributors": [
+        "implementer-a"
+      ],
+      "criterion_id": "accept-mock",
+      "criterion_revision": "v1",
+      "dependencies": [],
+      "dependency_blockers": [],
+      "display_status": "verified",
+      "entity_id": "mock-demo",
+      "entity_label": "デモ一覧機能",
+      "entity_type": "feature",
+      "expected_result": "提出JSONのempty_stateが文字列\"empty\"である（デモ条件）",
+      "history_counts": {
+        "assignments": 2,
+        "blocker_events": 0,
+        "definitions": 2,
+        "inspections": 2,
+        "reports": 2,
+        "verifications": 2
+      },
+      "method": "artifact_inspection",
+      "next_action": null,
+      "project_id": "demo",
+      "required": true,
+      "requirement_id": "req-demo",
+      "secondary_check": {
+        "accepted_current": true,
+        "attempt_id": "attempt-verifier",
+        "based_on_report_id": "report-v2",
+        "baseline": {
+          "contract_revision": "v1",
+          "spec_revision": "v1",
+          "target_revision": "demo-v2"
+        },
+        "check_id": "check-mock",
+        "check_revision": 2,
+        "created_at": "2026-11-30T14:01:30.905170Z",
+        "criterion_id": "accept-mock",
+        "criterion_revision": "v1",
+        "current": true,
+        "findings": "取得した固定JSONとデモ条件を比較した",
+        "inspection_receipt_id": "a7cf45dc-8347-425c-a849-6c00078b6cd4",
+        "method": "artifact_inspection",
+        "not_applicable_reason": null,
+        "observed_result": "{\"empty_state\": \"empty\"}",
+        "operation_id": "operation-verifier",
+        "owner_generation": 1,
+        "principal_id": "verifier-b",
+        "project_id": "demo",
+        "reasons": [],
+        "record_sequence": 14,
+        "report_id": "report-v2",
+        "result": "pass",
+        "review_evidence": [
+          {
+            "evidence_id": "note-verification-pass",
+            "sha256": "b9db1b2606462baa31a813571769ce4f8c224bbdd5607c1162760e9368dee59f",
+            "size": 56
+          }
+        ],
+        "review_evidence_ids": [
+          "note-verification-pass"
+        ],
+        "scope_revision": "v1",
+        "session_id": "83ed1705-b943-4137-b564-174324f0ce73",
+        "task_id": "task-verifier",
+        "verification_id": "verification-pass"
+      },
+      "self_report": {
+        "accepted_current": true,
+        "artifact_ids": [
+          "artifact-v2"
+        ],
+        "artifacts": [
+          {
+            "evidence_id": "artifact-v2",
+            "sha256": "21d7f055a4eeb47602b321c25fb4aa72cf9a1b71243e69092747da2d32eafd6c",
+            "size": 24
+          }
+        ],
+        "attempt_id": "attempt-implementer",
+        "baseline": {
+          "contract_revision": "v1",
+          "spec_revision": "v1",
+          "target_revision": "demo-v2"
+        },
+        "check_id": "check-mock",
+        "check_revision": 2,
+        "check_revisions": {},
+        "claim": "pass",
+        "created_at": "2026-11-30T14:01:30.885660Z",
+        "criterion_id": "accept-mock",
+        "criterion_revision": "v1",
+        "current": true,
+        "invalidated_dependents": [],
+        "not_applicable_reason": null,
+        "operation_id": "operation-implementer",
+        "owner_generation": 1,
+        "principal_id": "implementer-a",
+        "project_id": "demo",
+        "reasons": [],
+        "record_sequence": 12,
+        "report_id": "report-v2",
+        "scope_revision": "v1",
+        "session_id": "69b4d34d-1e3b-495e-8930-bf4960dd31b9",
+        "status": "submitted",
+        "summary": "デモ担当の完了申告",
+        "task_id": "task-implementer"
+      },
+      "stage": "mock",
+      "stale_reasons": [],
+      "tags": [],
+      "dependency_blockers_total": 0,
+      "blockers_total": 0,
+      "blockers_has_more": false,
+      "truncated_fields": [
+        "secondary_check.review_evidence.metadata",
+        "self_report.artifacts.metadata"
+      ],
+      "history_ref": "/v1/history?project_id=demo&check_id=check-mock"
+    },
+    {
+      "assignments": {
+        "implementer": null,
+        "verifier": null
+      },
+      "baseline": {
+        "contract_revision": "v1",
+        "spec_revision": "v1",
+        "target_revision": "demo-v1"
+      },
+      "blockers": [],
+      "check_id": "check-test",
+      "check_revision": 2,
+      "contributors": [
+        "implementer-a"
+      ],
+      "criterion_id": "accept-test",
+      "criterion_revision": "v1",
+      "dependencies": [
+        "check-implementation"
+      ],
+      "dependency_blockers": [
+        "check-implementation"
+      ],
+      "display_status": "blocked",
+      "entity_id": "mock-demo",
+      "entity_label": "デモ一覧機能",
+      "entity_type": "feature",
+      "expected_result": "提出JSONのempty_stateが文字列\"empty\"である（デモ条件）",
+      "history_counts": {
+        "assignments": 0,
+        "blocker_events": 0,
+        "definitions": 2,
+        "inspections": 0,
+        "reports": 0,
+        "verifications": 0
+      },
+      "method": "artifact_inspection",
+      "next_action": "依存する確認項目を確認する: check-implementation",
+      "project_id": "demo",
+      "required": true,
+      "requirement_id": "req-demo",
+      "secondary_check": {
+        "current": false,
+        "result": "pending",
+        "verification_id": null
+      },
+      "self_report": {
+        "claim": null,
+        "current": false,
+        "report_id": null,
+        "status": "not_started"
+      },
+      "stage": "test",
+      "stale_reasons": [],
+      "tags": [
+        "dependencies_unverified"
+      ],
+      "dependency_blockers_total": 1,
+      "blockers_total": 0,
+      "blockers_has_more": false,
+      "truncated_fields": [],
+      "history_ref": "/v1/history?project_id=demo&check_id=check-test"
+    }
+  ],
+  "summary": {
+    "required_total": 3,
+    "verified": 1,
+    "not_applicable": 0,
+    "denominator": 3,
+    "percent": 33.33,
+    "complete": false,
+    "status_counts": {
+      "not_started": 1,
+      "in_progress": 0,
+      "review_pending": 0,
+      "verified": 1,
+      "changes_requested": 0,
+      "blocked": 1,
+      "stale": 0,
+      "not_applicable": 0
+    },
+    "self_submitted": 1,
+    "not_applicable_requested": 0
+  },
+  "optional_summary": {
+    "required_total": 0,
+    "verified": 0,
+    "not_applicable": 0,
+    "denominator": 0,
+    "percent": null,
+    "complete": false,
+    "status_counts": {
+      "not_started": 0,
+      "in_progress": 0,
+      "review_pending": 0,
+      "verified": 0,
+      "changes_requested": 0,
+      "blocked": 0,
+      "stale": 0,
+      "not_applicable": 0
+    },
+    "self_submitted": 0,
+    "not_applicable_requested": 0
+  },
+  "entities": [
+    {
+      "entity_id": "mock-demo",
+      "entity_label": "デモ一覧機能",
+      "entity_type": "feature",
+      "check_ids": [
+        "check-implementation",
+        "check-mock",
+        "check-test"
+      ],
+      "summary": {
+        "required_total": 3,
+        "verified": 1,
+        "not_applicable": 0,
+        "denominator": 3,
+        "percent": 33.33,
+        "complete": false,
+        "status_counts": {
+          "not_started": 1,
+          "in_progress": 0,
+          "review_pending": 0,
+          "verified": 1,
+          "changes_requested": 0,
+          "blocked": 1,
+          "stale": 0,
+          "not_applicable": 0
+        },
+        "self_submitted": 1,
+        "not_applicable_requested": 0
+      },
+      "optional_summary": {
+        "required_total": 0,
+        "verified": 0,
+        "not_applicable": 0,
+        "denominator": 0,
+        "percent": null,
+        "complete": false,
+        "status_counts": {
+          "not_started": 0,
+          "in_progress": 0,
+          "review_pending": 0,
+          "verified": 0,
+          "changes_requested": 0,
+          "blocked": 0,
+          "stale": 0,
+          "not_applicable": 0
+        },
+        "self_submitted": 0,
+        "not_applicable_requested": 0
+      }
+    }
+  ],
+  "projection_limits": {
+    "text_utf8_bytes": 2000,
+    "blockers_shown": 5,
+    "blocker_text_utf8_bytes": 512,
+    "runtime_detail_bytes_per_row": 20480
+  },
+  "demo": true,
+  "exported_at": "2026-11-30T14:01:30.912111Z"
+}

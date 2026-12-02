@@ -1,0 +1,14 @@
+{
+  "request_id": "submit-mock-v1",
+  "project_id": "demo",
+  "check_id": "check-mock",
+  "check_revision": 1,
+  "owner_generation": 1,
+  "attempt_id": "attempt-implementer-1",
+  "report_id": "report-mock-v1",
+  "claim": "pass",
+  "summary": "固定したデモ用モックJSONを提出。実装と検査は別項目で未着手",
+  "artifact_ids": [
+    "artifact-mock-v1"
+  ]
+}

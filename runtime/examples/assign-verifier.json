@@ -1,0 +1,10 @@
+{
+  "request_id": "assign-verifier-1",
+  "project_id": "demo",
+  "check_id": "check-mock",
+  "role": "verifier",
+  "principal_id": "verifier-b",
+  "task_id": "task-verifier-1",
+  "operation_id": "operation-verifier-1",
+  "attempt_id": "attempt-verifier-1"
+}

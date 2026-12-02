@@ -1,0 +1,14 @@
+{
+  "project_id": "execution-example",
+  "check_id": "check-empty-state",
+  "check_revision": 1,
+  "owner_generation": 1,
+  "request_id": "submit-example-v1",
+  "attempt_id": "attempt-implementer",
+  "report_id": "report-v1",
+  "claim": "pass",
+  "summary": "サンプルJSONを提出",
+  "artifact_ids": [
+    "artifact-v1"
+  ]
+}

@@ -1,0 +1,22 @@
+# Local credentials and machine-specific settings
+.env
+.env.*
+!.env.example
+!.env.template
+.local/
+*.token
+credentials/
+relay-data/
+ledger-data/
+demo-output/
+*.sqlite3
+*.sqlite3-*
+__pycache__/
+*.py[cod]
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
