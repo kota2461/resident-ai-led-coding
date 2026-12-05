@@ -200,6 +200,7 @@ def _normalize(operation, payload):
     common = {"request_id"}
     definitions = {
         "principal": ({"principal_id", "role", "projects", "token"}, set()),
+        "principal_revoke": ({"principal_id", "reason"}, set()),
         "scope": ({"project_id", "scope_revision", "reason", "checks"}, set()),
         "assign": ({"project_id", "check_id", "role", "principal_id", "task_id",
                     "operation_id", "attempt_id"}, set()),
@@ -382,13 +383,17 @@ class Ledger:
                 self._check_dispatch_compatibility(db)
                 db.execute("PRAGMA journal_mode=WAL")
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 2, 3):
+                if version not in (0, 2, 3, 4):
                     raise LedgerError("Unsupported ledger database version", 409)
                 db.executescript("""
                     CREATE TABLE IF NOT EXISTS principals (
                         principal_id TEXT PRIMARY KEY, role TEXT NOT NULL,
                         projects_json TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
                         session_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS principal_revocations (
+                        principal_id TEXT PRIMARY KEY REFERENCES principals(principal_id),
+                        reason TEXT NOT NULL, revoked_by TEXT NOT NULL, created_at TEXT NOT NULL
                     );
                     CREATE TABLE IF NOT EXISTS projects (
                         project_id TEXT PRIMARY KEY, scope_revision TEXT NOT NULL,
@@ -428,15 +433,16 @@ class Ledger:
                         created_at TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS events_project ON events(project_id, sequence);
+                    CREATE INDEX IF NOT EXISTS events_project_check ON events(project_id, check_id, sequence);
                     CREATE TABLE IF NOT EXISTS requests (
                         principal_id TEXT NOT NULL, request_id TEXT NOT NULL,
                         operation TEXT NOT NULL, payload_hash TEXT NOT NULL,
                         response_json TEXT NOT NULL, created_at TEXT NOT NULL,
                         PRIMARY KEY(principal_id, request_id)
                     );
-                    PRAGMA user_version=3;
+                    PRAGMA user_version=4;
                 """)
-                for table in ("principals", "scopes", "records", "evidence", "events", "requests"):
+                for table in ("principals", "principal_revocations", "scopes", "records", "evidence", "events", "requests"):
                     for action in ("UPDATE", "DELETE"):
                         db.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{action.lower()} "
                                    f"BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT, 'immutable record'); END")
@@ -455,46 +461,69 @@ class Ledger:
             raise LedgerError("This ledger has a dispatch index and requires SQLite with json_extract", 503)
 
     def _initialize_dispatch_index(self):
-        """Install a derived list of unfinished requests, including v0.3 data.
+        """Install a derived list of unfinished requests, including v0.3/v0.4 data.
 
         The creation, backfill and trigger installation share a write transaction.
         Reads never update the queue. The triggers also track older ledger writers.
         """
         with self._transaction(write=True) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatch_pending'").fetchone():
-                return
-            db.execute("""CREATE TABLE dispatch_pending (
-                sequence INTEGER PRIMARY KEY REFERENCES records(sequence), project_id TEXT NOT NULL,
-                check_id TEXT NOT NULL, run_id TEXT NOT NULL, runner_id TEXT NOT NULL,
-                runner_session TEXT NOT NULL, UNIQUE(project_id, run_id))""")
-            db.execute("""CREATE INDEX dispatch_runner ON dispatch_pending
-                          (project_id, runner_id, runner_session, sequence)""")
-            db.execute("CREATE INDEX dispatch_check ON dispatch_pending(project_id, check_id)")
-            db.execute(f"""CREATE INDEX records_run_boundary ON records(project_id, check_id, sequence)
-                           WHERE {RUN_BOUNDARY}""")
-            db.execute("""INSERT INTO dispatch_pending
-                SELECT r.sequence, r.project_id, r.check_id, r.record_id,
-                       json_extract(r.data_json,'$.runner_principal_id'), json_extract(r.data_json,'$.runner_session_id')
-                FROM records AS r
-                WHERE r.kind='run_request' AND NOT EXISTS (
-                    SELECT 1 FROM records WHERE kind='run_result' AND project_id=r.project_id AND record_id=r.record_id)
-                AND (EXISTS (
-                    SELECT 1 FROM records WHERE kind='run_claim' AND project_id=r.project_id AND record_id=r.record_id)
-                    OR NOT EXISTS (
-                    SELECT 1 FROM records WHERE project_id=r.project_id AND check_id=r.check_id
-                    AND kind='run_request' AND sequence>r.sequence))""")
-            db.execute("""CREATE TRIGGER dispatch_new_request AFTER INSERT ON records WHEN NEW.kind='run_request'
-                BEGIN
-                    DELETE FROM dispatch_pending WHERE project_id=NEW.project_id AND check_id=NEW.check_id
-                    AND NOT EXISTS (SELECT 1 FROM records WHERE kind='run_claim'
-                        AND project_id=NEW.project_id AND record_id=dispatch_pending.run_id);
-                    INSERT INTO dispatch_pending VALUES (NEW.sequence, NEW.project_id, NEW.check_id, NEW.record_id,
-                        json_extract(NEW.data_json,'$.runner_principal_id'), json_extract(NEW.data_json,'$.runner_session_id'));
-                END""")
-            db.execute("""CREATE TRIGGER dispatch_finished AFTER INSERT ON records WHEN NEW.kind='run_result'
-                BEGIN
-                    DELETE FROM dispatch_pending WHERE project_id=NEW.project_id AND run_id=NEW.record_id;
-                END""")
+            has_table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatch_pending'"
+            ).fetchone()
+            if not has_table:
+                db.execute("""CREATE TABLE dispatch_pending (
+                    sequence INTEGER PRIMARY KEY REFERENCES records(sequence), project_id TEXT NOT NULL,
+                    check_id TEXT NOT NULL, run_id TEXT NOT NULL, runner_id TEXT NOT NULL,
+                    runner_session TEXT NOT NULL, UNIQUE(project_id, run_id))""")
+                db.execute("""CREATE INDEX dispatch_runner ON dispatch_pending
+                              (project_id, runner_id, runner_session, sequence)""")
+                db.execute("CREATE INDEX dispatch_check ON dispatch_pending(project_id, check_id)")
+                db.execute(f"""CREATE INDEX records_run_boundary ON records(project_id, check_id, sequence)
+                               WHERE {RUN_BOUNDARY}""")
+                db.execute(f"""INSERT INTO dispatch_pending
+                    SELECT r.sequence, r.project_id, r.check_id, r.record_id,
+                           json_extract(r.data_json,'$.runner_principal_id'), json_extract(r.data_json,'$.runner_session_id')
+                    FROM records AS r
+                    WHERE r.kind='run_request' AND NOT EXISTS (
+                        SELECT 1 FROM records WHERE kind='run_result' AND project_id=r.project_id AND record_id=r.record_id)
+                    AND (EXISTS (
+                        SELECT 1 FROM records WHERE kind='run_claim' AND project_id=r.project_id AND record_id=r.record_id)
+                        OR NOT EXISTS (
+                        SELECT 1 FROM records WHERE project_id=r.project_id AND check_id=r.check_id
+                        AND sequence>r.sequence AND {RUN_BOUNDARY}))""")
+                db.execute("""CREATE TRIGGER dispatch_new_request AFTER INSERT ON records WHEN NEW.kind='run_request'
+                    BEGIN
+                        DELETE FROM dispatch_pending WHERE project_id=NEW.project_id AND check_id=NEW.check_id
+                        AND NOT EXISTS (SELECT 1 FROM records WHERE kind='run_claim'
+                            AND project_id=NEW.project_id AND record_id=dispatch_pending.run_id);
+                        INSERT INTO dispatch_pending VALUES (NEW.sequence, NEW.project_id, NEW.check_id, NEW.record_id,
+                            json_extract(NEW.data_json,'$.runner_principal_id'), json_extract(NEW.data_json,'$.runner_session_id'));
+                    END""")
+                db.execute("""CREATE TRIGGER dispatch_finished AFTER INSERT ON records WHEN NEW.kind='run_result'
+                    BEGIN
+                        DELETE FROM dispatch_pending WHERE project_id=NEW.project_id AND run_id=NEW.record_id;
+                    END""")
+            has_supersede = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='dispatch_supersede'"
+            ).fetchone()
+            if not has_supersede:
+                # 改版・担当変更・新申告で未 claim のまま失効した run_request を即座に掃除する。
+                db.execute("""CREATE TRIGGER dispatch_supersede AFTER INSERT ON records
+                    WHEN NEW.kind IN ('definition','assignment')
+                      OR (NEW.kind='report' AND json_extract(NEW.data_json,'$.accepted_current')=1)
+                    BEGIN
+                        DELETE FROM dispatch_pending
+                        WHERE project_id=NEW.project_id AND check_id=NEW.check_id
+                          AND NOT EXISTS (SELECT 1 FROM records WHERE kind='run_claim'
+                              AND project_id=NEW.project_id AND record_id=dispatch_pending.run_id);
+                    END""")
+                if has_table:
+                    db.execute(f"""DELETE FROM dispatch_pending
+                        WHERE NOT EXISTS (SELECT 1 FROM records WHERE kind='run_claim'
+                            AND project_id=dispatch_pending.project_id AND record_id=dispatch_pending.run_id)
+                        AND EXISTS (SELECT 1 FROM records WHERE project_id=dispatch_pending.project_id
+                            AND check_id=dispatch_pending.check_id AND sequence>dispatch_pending.sequence
+                            AND {RUN_BOUNDARY})""")
 
     @contextmanager
     def _connection(self):
@@ -528,6 +557,11 @@ class Ledger:
             status = 503 if "locked" in str(exc).lower() else 500
             raise LedgerError("Ledger database operation could not be completed", status) from exc
 
+    def _is_revoked(self, db, principal_id):
+        return db.execute(
+            "SELECT 1 FROM principal_revocations WHERE principal_id=?", (principal_id,)
+        ).fetchone() is not None
+
     def _auth(self, db, token):
         if not isinstance(token, str) or not TOKEN_PATTERN.fullmatch(token):
             raise LedgerError("Valid bearer credentials are required", 401)
@@ -535,6 +569,8 @@ class Ledger:
         row = db.execute("SELECT * FROM principals WHERE token_hash=?", (digest,)).fetchone()
         if row is None:
             raise LedgerError("Valid bearer credentials are required", 401)
+        if self._is_revoked(db, row["principal_id"]):
+            raise LedgerError("Principal credentials have been revoked", 401)
         return {"principal_id": row["principal_id"], "role": row["role"],
                 "projects": json.loads(row["projects_json"]), "session_id": row["session_id"]}
 
@@ -683,7 +719,7 @@ class Ledger:
                 if cached["operation"] != operation or cached["payload_hash"] != fingerprint:
                     raise LedgerError("request_id was already used with a different operation or payload", 409)
                 return self._hydrate_cached_response(db, operation, json.loads(cached["response_json"]))
-            if operation != "principal":
+            if operation not in {"principal", "principal_revoke"}:
                 self._project_access(actor, data["project_id"])
             response = getattr(self, "_op_" + operation)(db, actor, data)
             if operation in {"inspect", "run_claim", "run_inspect"}:
@@ -710,6 +746,22 @@ class Ledger:
                    _json(result["projects"]), digest, result["session_id"], result["created_at"]))
         return result
 
+    def _op_principal_revoke(self, db, actor, data):
+        self._require_role(actor, {"admin"})
+        target = data["principal_id"]
+        if target == "admin":
+            raise LedgerError("The bootstrap admin principal cannot be revoked", 409)
+        row = db.execute("SELECT * FROM principals WHERE principal_id=?", (target,)).fetchone()
+        if row is None:
+            raise LedgerError("Principal not found", 404)
+        if self._is_revoked(db, target):
+            raise LedgerError("Principal is already revoked", 409)
+        timestamp = _now()
+        db.execute("INSERT INTO principal_revocations VALUES(?,?,?,?)",
+                   (target, data["reason"], actor["principal_id"], timestamp))
+        return {"principal_id": target, "role": row["role"], "revoked": True,
+                "reason": data["reason"], "revoked_by": actor["principal_id"], "created_at": timestamp}
+
     def _identity_unchanged(self, old, new):
         if any(old[key] != new[key] for key in ("entity_id", "entity_type", "stage", "criterion_id")):
             raise LedgerError("Existing check_id cannot be reused for a different entity/stage/criterion", 409)
@@ -733,6 +785,14 @@ class Ledger:
                    "reason": reason, "principal_id": actor["principal_id"], "created_at": timestamp}
         self._insert(db, "definition", f"{check_id}:revision:{revision}", version)
         return revision
+
+    def _has_current_na(self, db, project, check_id, revision):
+        # 現行リビジョンで N/A の申告または判定がある項目は、スコープ改訂時に必ず再評価させる。
+        for kind, field in (("report", "claim"), ("verification", "result")):
+            for item in self._records(db, project, check_id, kind):
+                if item.get("accepted_current") and item.get("check_revision") == revision and item.get(field) == "not_applicable":
+                    return True
+        return False
 
     def _op_scope(self, db, actor, data):
         self._require_role(actor, {"admin", "coordinator"})
@@ -760,15 +820,43 @@ class Ledger:
         scope_record = {"project_id": project, "scope_revision": data["scope_revision"], "definition": definition,
                         "principal_id": actor["principal_id"], "created_at": timestamp}
         db.execute("INSERT INTO scopes VALUES(?,?,?,?)", (project, data["scope_revision"], _json(scope_record), timestamp))
+        by_id = {item["check_id"]: item for item in data["checks"]}
+        dirty = set()
+        for check_id, item in by_id.items():
+            old = old_rows.get(check_id)
+            if old is None or not old["active"]:
+                dirty.add(check_id)
+            elif json.loads(old["definition_json"]) != item:
+                dirty.add(check_id)
+            elif self._has_current_na(db, project, check_id, old["revision"]):
+                dirty.add(check_id)
+        # 定義変更や N/A 再評価が入った項目の推移的依存先も更新対象に含める。
+        while True:
+            expanded = dirty | {cid for cid, item in by_id.items() if set(item["dependencies"]) & dirty}
+            if expanded == dirty:
+                break
+            dirty = expanded
         revisions = {}
-        new_ids = {item["check_id"] for item in data["checks"]}
+        updated_checks = []
+        unchanged_checks = []
+        removed_checks = []
+        new_ids = set(by_id)
         for item in data["checks"]:
-            revisions[item["check_id"]] = self._set_definition(db, actor, project, data["scope_revision"], item, data["reason"])
+            check_id = item["check_id"]
+            if check_id in dirty:
+                revisions[check_id] = self._set_definition(db, actor, project, data["scope_revision"], item, data["reason"])
+                updated_checks.append(check_id)
+            else:
+                revisions[check_id] = old_rows[check_id]["revision"]
+                unchanged_checks.append(check_id)
         for check_id, row in old_rows.items():
             if row["active"] and check_id not in new_ids:
                 self._set_definition(db, actor, project, data["scope_revision"], json.loads(row["definition_json"]), data["reason"], active=False)
+                removed_checks.append(check_id)
         return {"project_id": project, "scope_revision": data["scope_revision"], "changed": True,
-                "check_revisions": revisions, "active_check_count": len(revisions)}
+                "check_revisions": revisions, "updated_checks": sorted(updated_checks),
+                "unchanged_checks": sorted(unchanged_checks), "removed_checks": sorted(removed_checks),
+                "active_check_count": len(revisions)}
 
     def _contributors(self, db, project, check_id, version=None):
         authors = set(self._check(db, project, check_id, active=False)["definition"]["contributors"])
@@ -783,6 +871,8 @@ class Ledger:
         principal = db.execute("SELECT * FROM principals WHERE principal_id=?", (data["principal_id"],)).fetchone()
         if principal is None:
             raise LedgerError("Assignment principal not found", 404)
+        if self._is_revoked(db, data["principal_id"]):
+            raise LedgerError("Revoked principal cannot be assigned", 403)
         if principal["role"] != data["role"] or data["project_id"] not in json.loads(principal["projects_json"]):
             raise LedgerError("Assignment principal lacks the required project role", 403)
         if data["role"] == "verifier" and data["principal_id"] in self._contributors(db, data["project_id"], data["check_id"]):
@@ -806,7 +896,8 @@ class Ledger:
     def _op_command_register(self, db, actor, data):
         self._require_role(actor, {"admin"})
         runner = db.execute("SELECT * FROM principals WHERE principal_id=?", (data["runner_principal_id"],)).fetchone()
-        if runner is None or runner["role"] != "runner" or data["project_id"] not in json.loads(runner["projects_json"]):
+        if (runner is None or self._is_revoked(db, data["runner_principal_id"]) or
+                runner["role"] != "runner" or data["project_id"] not in json.loads(runner["projects_json"])):
             raise LedgerError("Registered command requires a runner authorized for this project", 403)
         record = {key: data[key] for key in ("project_id", "command_id", "command_revision", "runner_principal_id", "manifest")}
         record.update(check_id="", manifest_sha256=manifest_digest(data["manifest"]),
@@ -1259,7 +1350,8 @@ class Ledger:
         elif "check_revision" in data and data["check_revision"] != check["check_revision"]:
             raise LedgerError("Blocker update targets an old check revision", 409)
         responsible = db.execute("SELECT * FROM principals WHERE principal_id=?", (data["responsible_principal_id"],)).fetchone()
-        if responsible is None or (responsible["role"] != "admin" and data["project_id"] not in json.loads(responsible["projects_json"])):
+        if (responsible is None or self._is_revoked(db, data["responsible_principal_id"]) or
+                (responsible["role"] != "admin" and data["project_id"] not in json.loads(responsible["projects_json"]))):
             raise LedgerError("Responsible principal is not available in this project", 403)
         history = [item for item in self._records(db, data["project_id"], data["check_id"], "blocker") if item["blocker_id"] == data["blocker_id"]]
         if data["resolved"] and not history:
@@ -1391,7 +1483,10 @@ class Ledger:
                            if check["definition"]["method"] == "independent_rerun" else
                            "確認担当が提出物を取得し、二次判定を提出する。")
         elif status == "blocked":
-            next_action = "確認不能の理由を解消し、必要な二次確認を行う。"
+            if any(tag.startswith("execution_") for tag in tags):
+                next_action = "登録検査の結果とログを確認し、差し戻しまたは原因調査を行う。"
+            else:
+                next_action = "確認不能の理由を解消し、必要な二次確認を行う。"
         elif status in {"verified", "not_applicable"}:
             next_action = None
         else:
@@ -1592,7 +1687,13 @@ class Ledger:
         group = {key: [] for key in ("definitions", "assignments", "starts", "reports", "verifications",
                                     "inspections", "blockers", "evidence", "events", "run_requests", "run_claims",
                                     "run_results", "run_inspections")}
-        relevant = event["check_id"] == check_id or operation == "scope"
+        updated_in_scope = payload.get("updated_checks") if operation == "scope" else None
+        removed_in_scope = payload.get("removed_checks") if operation == "scope" else None
+        if operation == "scope" and isinstance(updated_in_scope, list):
+            # v0.5.0 以降の差分スコープ改訂では、実際に更新または削除された項目だけを履歴へ含める。
+            relevant = check_id in updated_in_scope or (isinstance(removed_in_scope, list) and check_id in removed_in_scope)
+        else:
+            relevant = event["check_id"] == check_id or operation == "scope"
         key_by_kind = {"definition": "definitions", "assignment": "assignments", "start": "starts",
                        "report": "reports", "verification": "verifications", "inspection": "inspections", "blocker": "blockers",
                        "run_request": "run_requests", "run_claim": "run_claims", "run_result": "run_results",
@@ -1605,7 +1706,10 @@ class Ledger:
                 group[key_by_kind[record["kind"]]].append(dict(json.loads(record["data_json"]), record_sequence=record["sequence"]))
                 relevant = True
         changed_revision = payload.get("check_revisions", {}).get(check_id)
-        if type(changed_revision) is int and not (operation == "scope" and payload.get("changed") is False):
+        scope_changed_this_check = (operation != "scope") or (
+            payload.get("changed") is not False and (updated_in_scope is None or check_id in updated_in_scope)
+        )
+        if type(changed_revision) is int and scope_changed_this_check:
             record = db.execute("SELECT * FROM records WHERE kind='definition' AND project_id=? AND check_id=? AND revision=?",
                                 (project_id, check_id, changed_revision)).fetchone()
             if record:
@@ -1618,6 +1722,7 @@ class Ledger:
                 value = json.loads(record["data_json"])
                 if not value["active"] and value["scope_revision"] == payload.get("scope_revision"):
                     group["definitions"].append(dict(value, record_sequence=record["sequence"]))
+                    relevant = True
         if operation == "evidence" and event["check_id"] == check_id:
             group["evidence"].append(self._evidence(db, project_id, payload["evidence_id"]))
         if relevant:
@@ -1639,7 +1744,12 @@ class Ledger:
                     "page_byte_limit": READ_PAGE_BYTES, "page_event_limit": HISTORY_PAGE_EVENTS}
             used = len(_json(data).encode("utf-8")) + 1024
             returned = 0
-            for event in db.execute("SELECT * FROM events WHERE project_id=? AND sequence>? ORDER BY sequence", (project_id, after)):
+            # 当該チェックまたは他チェックの改版を引き起こし得る操作だけを絞り込んで走査する。
+            candidate_sql = """SELECT * FROM events
+                WHERE project_id=? AND sequence>?
+                  AND (check_id=? OR operation IN ('scope', 'revise', 'submit', 'run_request'))
+                ORDER BY sequence"""
+            for event in db.execute(candidate_sql, (project_id, after, check_id)):
                 group, relevant = self._history_group(db, event, project_id, check_id)
                 if not relevant:
                     data["next_after"] = event["sequence"]
@@ -1652,7 +1762,13 @@ class Ledger:
                 used += group_size
                 returned += 1
                 data["next_after"] = event["sequence"]
-            data["has_more"] = db.execute("SELECT 1 FROM events WHERE project_id=? AND sequence>? LIMIT 1", (project_id, data["next_after"])).fetchone() is not None
+            data["has_more"] = db.execute(
+                """SELECT 1 FROM events
+                   WHERE project_id=? AND sequence>?
+                     AND (check_id=? OR operation IN ('scope', 'revise', 'submit', 'run_request'))
+                   LIMIT 1""",
+                (project_id, data["next_after"], check_id),
+            ).fetchone() is not None
             return data
 
     def _compact_event(self, row):

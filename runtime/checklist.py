@@ -33,12 +33,12 @@ from ledger import Ledger, LedgerError
 from relay import Board, RelayError, atomic_write, decode_json, encode_json, slug, utc_now
 
 
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 REQUEST_LIMIT = 2 * 1024 * 1024
 RESPONSE_LIMIT = 24 * 1024 * 1024
 EVIDENCE_LIMIT = 1024 * 1024
 OPERATIONS = {
-    "principal", "scope", "assign", "start", "evidence", "submit", "inspect",
+    "principal", "principal_revoke", "scope", "assign", "start", "evidence", "submit", "inspect",
     "verify", "revise", "block",
     "command_register", "run_request", "run_claim", "run_finish", "run_inspect",
 }
@@ -535,6 +535,10 @@ def parser():
     principal.add_argument("--token-out", required=True)
     principal.add_argument("--request-id")
     principal.add_argument("--reuse-token-file", action="store_true", help="Retry an uncertain registration using the existing private token")
+    revoke = commands.add_parser("principal-revoke", help="Admin: revoke an existing principal credential")
+    revoke.add_argument("--principal", required=True)
+    revoke.add_argument("--reason", required=True)
+    revoke.add_argument("--request-id")
     progress = commands.add_parser("progress", help="Read current registered-scope progress")
     progress.add_argument("--project", required=True)
     progress.add_argument("--markdown", action="store_true")
@@ -649,6 +653,10 @@ def run(args):
         except ClientError as exc:
             raise ClientError(f"Registration not confirmed; the private token file was retained. Retry with --reuse-token-file --request-id {request_id}. {exc}") from exc
         return {"principal": result, "token_file": str(path), "request_id": request_id}
+    if args.command == "principal-revoke":
+        request_id = args.request_id or fresh_id("revoke")
+        return client.apply("principal_revoke", {"request_id": request_id, "principal_id": args.principal,
+                                                 "reason": args.reason})
     if args.command == "progress":
         snapshot = client.progress(args.project)
         if args.markdown:

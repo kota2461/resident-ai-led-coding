@@ -253,6 +253,16 @@ class ChecklistTests(unittest.TestCase):
                 self.assertEqual(message["from"], "ledger-service")
                 self.assertIn("coordinator", message["to"])
 
+    def test_cli_principal_revoke_blocks_subsequent_http_access(self):
+        # CLI の principal-revoke で失効したトークンが直後から HTTP 401 で拒否されることを検証する。
+        with self.server() as port:
+            self.setup_project(port)
+            self.assertEqual(self.request(port, "GET", "/v1/progress?project_id=demo", who="viewer")[0], 200)
+            revoked = self.client(port, "admin", "principal-revoke", "--principal", "viewer-a",
+                                  "--reason", "ローテーションのため失効")
+            self.assertTrue(revoked["revoked"])
+            self.assertEqual(self.request(port, "GET", "/v1/progress?project_id=demo", who="viewer")[0], 401)
+
 
 class ChecklistPollingTests(unittest.TestCase):
     """Narrow client-side regressions; mock only transport and sleeping."""

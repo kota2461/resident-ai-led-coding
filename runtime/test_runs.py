@@ -270,14 +270,26 @@ class RunTests(unittest.TestCase):
         report = self.ready()
         run, _ = self.complete(report)
         before = self.ledger.run(self.tokens["viewer"], "demo", run["id"])
+        for old_version in (2, 3):
+            with sqlite3.connect(self.ledger.db_path) as db:
+                db.execute(f"PRAGMA user_version={old_version}")
+            reopened = Ledger(self.data)
+            self.assertEqual(reopened.run(self.tokens["viewer"], "demo", run["id"]), before)
+            with sqlite3.connect(self.ledger.db_path) as db:
+                self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
         with sqlite3.connect(self.ledger.db_path) as db:
-            db.execute("PRAGMA user_version=2")
-        reopened = Ledger(self.data)
-        self.assertEqual(reopened.run(self.tokens["viewer"], "demo", run["id"]), before)
-        with sqlite3.connect(self.ledger.db_path) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("UPDATE evidence SET content=? WHERE evidence_id=?", (b"forged", run["id"] + ":stdout"))
+
+    def test_failed_execution_blocked_next_action_mentions_logs_not_unverifiable(self):
+        # 登録検査が failed になった直後の blocked 表示で、確認不能ではなく検査ログ確認を案内する。
+        self.scope()
+        report = self.ready()
+        run = self.request_run(report)
+        self.finish(run, self.claim(run), outcome="failed", exit_code=1)
+        row = self.row()
+        self.assertEqual(row["display_status"], "blocked")
+        self.assertIn("登録検査の結果とログを確認", row["next_action"])
 
     def test_run_claim_and_run_inspect_replay_rehydrates_without_storing_base64_in_requests(self):
         # run_claim / run_inspect の冪等キャッシュにバイナリが複製されず、再送時に完全復元されることを検証する。

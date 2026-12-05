@@ -669,6 +669,78 @@ class LedgerTests(unittest.TestCase):
         replayed = self.op("inspect", payload, "verify-a", request_id="inspect-replay-fixed")
         self.assertEqual(replayed, first)
 
+    def test_scope_revision_preserves_unrelated_verified_checks_and_invalidates_changed_or_na(self):
+        # 差分スコープ改訂で、無関係な verified 項目を維持しつつ、変更項目・依存先・N/A 項目のみ再確認へ戻す。
+        checks_v1 = [
+            self.definition("check-keep"),
+            self.definition("check-change"),
+            self.definition("check-dep", dependencies=["check-change"]),
+            self.definition("check-na"),
+        ]
+        self.scope(checks_v1, revision="scope-v1")
+        for cid in ("check-keep", "check-change", "check-dep"):
+            self.verify(self.ready(cid))
+        self.assign("check-na")
+        self.assign("check-na", "verifier")
+        na_report = self.submit("check-na", claim="not_applicable", reason="v1では対象外")
+        self.verify(na_report, result="not_applicable", reason="v1のスコープ定義を確認済み")
+        keep_rev_before = self.row("check-keep")["check_revision"]
+        self.assertEqual(self.snapshot()["summary"]["verified"], 3)
+        self.assertEqual(self.snapshot()["summary"]["not_applicable"], 1)
+
+        checks_v2 = [
+            self.definition("check-keep"),
+            self.definition("check-change", criterion_revision="v2", expected_result="改訂後の期待結果"),
+            self.definition("check-dep", dependencies=["check-change"]),
+            self.definition("check-na"),
+            self.definition("check-added"),
+        ]
+        res = self.scope(checks_v2, revision="scope-v2")
+        self.assertEqual(res["unchanged_checks"], ["check-keep"])
+        self.assertEqual(set(res["updated_checks"]), {"check-change", "check-dep", "check-na", "check-added"})
+        self.assertEqual(self.row("check-keep")["check_revision"], keep_rev_before)
+        self.assertEqual(self.row("check-keep")["display_status"], "verified")
+        self.assertEqual(self.row("check-change")["display_status"], "stale")
+        self.assertEqual(self.row("check-dep")["display_status"], "stale")
+        self.assertEqual(self.row("check-na")["display_status"], "stale")
+        self.assertEqual(self.row("check-added")["display_status"], "not_started")
+        self.assertEqual(self.snapshot()["summary"]["verified"], 1)
+        self.assertEqual(self.snapshot()["summary"]["not_applicable"], 0)
+        # 変更されていない項目の履歴に重複定義が入らないことを確認する。
+        keep_history = self.ledger.history(self.tokens["viewer"], "demo", "check-keep")
+        self.assertEqual(len(keep_history["definitions"]), 1)
+
+    def test_principal_revocation_blocks_auth_and_new_assignments(self):
+        # 失効されたプリンシパルは認証・新規割当・ブロッカー担当指定が拒否され、履歴自体は不変のまま残る。
+        self.scope()
+        self.reject("principal_revoke", {"principal_id": "impl-b", "reason": "unauthorized"}, "coord", (403,))
+        self.reject("principal_revoke", {"principal_id": "admin", "reason": "lockout"}, "admin", (409,))
+        self.reject("principal_revoke", {"principal_id": "ghost", "reason": "missing"}, "admin", (404,))
+        revoked = self.op("principal_revoke", {"principal_id": "impl-b", "reason": "トークン漏洩のため失効"},
+                          "admin", request_id="revoke-impl-b-1")
+        self.assertTrue(revoked["revoked"])
+        # 同じ request_id の再送は冪等に同じ結果を返す。
+        self.assertEqual(
+            self.op("principal_revoke", {"principal_id": "impl-b", "reason": "トークン漏洩のため失効"},
+                    "admin", request_id="revoke-impl-b-1"),
+            revoked,
+        )
+        # 別 request_id での二重失効は 409。
+        self.reject("principal_revoke", {"principal_id": "impl-b", "reason": "duplicate"}, "admin", (409,))
+        with self.assertRaises(LedgerError) as caught:
+            self.ledger.snapshot(self.tokens["impl-b"], "demo")
+        self.assertEqual(caught.exception.status, 401)
+        self.reject("assign", {"project_id": "demo", "check_id": "check-a", "role": "implementer",
+                               "principal_id": "impl-b", "task_id": "t1", "operation_id": "o1", "attempt_id": "a1"},
+                    "coord", (403,))
+        self.reject("block", {"project_id": "demo", "check_id": "check-a", "blocker_id": "b1",
+                              "reason": "test", "responsible_principal_id": "impl-b",
+                              "next_action": "x", "resolved": False},
+                    "coord", (403,))
+        with sqlite3.connect(self.ledger.db_path) as db:
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM principal_revocations WHERE principal_id='impl-b'")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

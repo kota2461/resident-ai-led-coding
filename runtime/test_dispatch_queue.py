@@ -63,18 +63,37 @@ class DispatchQueueTests(unittest.TestCase):
                 f.submit(check)
             elif change in {"implementer", "verifier"}:
                 f.assign(check, change)
-        after = 0
-        for change in changes:
-            page = self.queue(after=after, limit=1)
-            self.assertGreater(page["next_after"], after)
-            after = page["next_after"]
-            self.assertEqual(after, runs[change]["response"]["record_sequence"])
-            self.assertEqual(page["scan_through"], runs["unchanged"]["response"]["record_sequence"])
-            self.assertEqual([entry["run_id"] for entry in page["items"]],
-                             ["run-unchanged"] if change == "unchanged" else [])
-            self.assertEqual(page["has_more"], change != "unchanged")
-        empty = self.queue(after=after, limit=1)
-        self.assertEqual((empty["items"], empty["next_after"], empty["has_more"]), ([], after, False))
+        # v0.5.0 の dispatch_supersede トリガーにより失効した未 claim 行は即座に除去され、空ページが発生しない。
+        page = self.queue(after=0, limit=1)
+        self.assertEqual([entry["run_id"] for entry in page["items"]], ["run-unchanged"])
+        self.assertEqual(page["next_after"], runs["unchanged"]["response"]["record_sequence"])
+        self.assertEqual(page["scan_through"], runs["unchanged"]["response"]["record_sequence"])
+        self.assertFalse(page["has_more"])
+        empty = self.queue(after=page["next_after"], limit=1)
+        self.assertEqual((empty["items"], empty["next_after"], empty["has_more"]), ([], page["next_after"], False))
+
+    def test_legacy_stale_entries_in_dispatch_pending_still_advance_cursor_and_are_cleaned_on_upgrade(self):
+        # v0.4 相当で未 claim 失効行が残留している場合でも安全にスキップし、再オープン移行で掃除されることを検証する。
+        f = self.f
+        f.scope([f.definition("check-stale"), f.definition("check-live")])
+        with sqlite3.connect(f.ledger.db_path) as db:
+            db.execute("DROP TRIGGER dispatch_supersede")
+        stale_run = f.request_run(f.ready("check-stale"), "run-stale")
+        f.revise("check-stale")
+        live_run = f.request_run(f.ready("check-live"), "run-live")
+        # トリガー不在時でも _superseded_run により未 claim 失効行は提供されずカーソルが前進する。
+        first = self.queue(after=0, limit=1)
+        self.assertEqual(first["items"], [])
+        self.assertEqual(first["next_after"], stale_run["response"]["record_sequence"])
+        self.assertTrue(first["has_more"])
+        second = self.queue(after=first["next_after"], limit=1)
+        self.assertEqual([entry["run_id"] for entry in second["items"]], ["run-live"])
+        self.assertFalse(second["has_more"])
+        # v0.5.0 として再オープンするとトリガーが再設置され、残留ゴミ行も掃除される。
+        reopened = Ledger(f.data)
+        cleaned = reopened.dispatch_queue(f.tokens["runner-a"], "demo", after=0, limit=1)
+        self.assertEqual([entry["run_id"] for entry in cleaned["items"]], ["run-live"])
+        self.assertFalse(cleaned["has_more"])
 
     def test_late_historical_submission_cannot_hide_current_queued_work(self):
         f = self.f
@@ -95,6 +114,7 @@ class DispatchQueueTests(unittest.TestCase):
         with sqlite3.connect(f.ledger.db_path) as db:
             db.execute("DROP TRIGGER dispatch_new_request")
             db.execute("DROP TRIGGER dispatch_finished")
+            db.execute("DROP TRIGGER IF EXISTS dispatch_supersede")
             db.execute("DROP INDEX records_run_boundary")
             db.execute("DROP TABLE dispatch_pending")
         f.scope([f.definition(), f.definition("check-b")])
