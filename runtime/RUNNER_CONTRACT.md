@@ -1,4 +1,4 @@
-# 登録検査ランタイム v0.4 接続契約
+# 登録検査ランタイム v0.5.1 接続契約
 
 設計ID `SPEC-RUNNER-001`。既存 v0.2 の台帳・HTTP・独立確認を拡張する。
 登録された検査をローカルで実行し、実物・登録版・担当試行・終了結果・ログを同じ run に固定する。
@@ -32,6 +32,8 @@ manifest は以下のフィールドだけを持つ。
 
 argv は固定文字列配列。shell を使わず、要求の値を argv/cwd/env に展開しない。
 argv[0] は絶対パス、実行ファイルを含む pinned_files の内容を実行直前に照合する。
+argv[1:] に単体で絶対パス形式の引数が含まれる場合はすべて `pinned_files` への登録を必須とする
+（`--flag=/abs/path` のような結合オプション形式や非ファイル文字列の自動判定は行わないため、絶対パスを渡す場合は独立引数と `pinned_files` 登録を組み合わせる）。
 input_paths は重複・親子衝突のない、安全な相対ファイルパス（最大16件）。
 timeout は1〜3600秒、出力上限は各streamあたり1〜262144 bytes。
 pinned fileはrunnerで1ファイル256MiBまで。通常ファイルのみ照合し、取得時のサイズを越えて読み続けない。
@@ -82,12 +84,13 @@ passed は exit_code=0、入力の内容不変、両ログが完全な場合の�
 
 ## 読み取りと二次確認
 
-### 常駐配送（v0.4）
+### 常駐配送（v0.4 / v0.5.0 改善）
 
 `GET /v1/dispatch-queue?project_id=...&after=0&limit=25` は認証済みrunner専用の読み取り操作。
 project、runnerの主体とセッションを照合し、該当する検査について受付順に返す。
 各行は `run_id, check_id, command_id, command_revision, sequence, state`。未取得は `queued`、
 自分がすでに取得し終了を確定していないrunは `claimed`。旧版の取得済みrunも結果回収の対象になる。
+v0.5.0 では改版・担当交代・新申告により未取得のまま失効した run を `dispatch_supersede` トリガーで `dispatch_pending` から自動除去し、空ページの蓄積を防ぐ（既存の `_superseded_run` 検査も安全網として維持）。
 利用者向け進捗は既存のprogress APIで取得する。
 
 ページのキーは `project_id, runner_principal_id, items, next_after, has_more, scan_through`。
@@ -128,6 +131,8 @@ indeterminateを記録する。失われたローカルstateを自動再作成�
 入力は台帳から取得したbytesを新しい作業ディレクトリへ配置し、ハッシュを照合する。
 子へtoken・registry・stateパスを引数や環境として渡さない。親の環境全体を継承しない。
 stdout/stderrは上限付き取得、時間/出力超過は停止し、完全な成功として扱わない。
+実行中の壁時計巻き戻り（NTP等）に対して `finished_at` を `started_at` 以上へクランプし、
+子プロセスが作業ディレクトリの権限を変更した場合でも後始末失敗で結果記録を失わないよう保護する。
 POSIXではプロセスグループを停止する。Windowsネイティブのrunnerは起動前に拒否する。
 OSで保証できない子孫停止/隔離を保証したと表示しない。
 これはOS/VMサンドボックスや通信遮断の実装ではない。同じOSユーザーの任意コードから

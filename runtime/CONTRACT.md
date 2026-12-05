@@ -1,4 +1,4 @@
-# 台帳ランタイム v0.4 基盤契約
+# 台帳ランタイム v0.5.1 基盤契約
 
 設計ID: `SPEC-LEDGER-001` / API境界: `IF-LEDGER-001` / 表示境界: `IF-PROGRESS-001`
 
@@ -37,6 +37,7 @@ OS/ACLでDBと他担当のトークンを保護する責任はサービス運用
 操作と応答の記録、正本更新は1トランザクション。配列/文字列/証拠には容量上限を設ける。
 識別子は既存relayと同じASCII slug、小文字へ統一。未知フィールド・重複JSONキーを拒否。
 要求の照合にはダイジェストだけを保存し、`principal`要求中の生トークンを要求履歴へ保存しない。
+`inspect` / `run_claim` / `run_inspect` の応答キャッシュには巨大な `content_base64` を複製せず、再送時は不変の `evidence` 正本から復元する。
 資格情報のハッシュは主体をまたいでも一意とし、同じ資格情報による別人登録を拒否する。
 
 ## 更新操作
@@ -46,6 +47,7 @@ OS/ACLでDBと他担当のトークンを保護する責任はサービス運用
 | operation | payload | 権限 |
 | --- | --- | --- |
 | `principal` | `principal_id, role, projects, token` | adminのみ。トークンはDBにはSHA-256のみ保存。応答・イベントには含めない |
+| `principal_revoke` | `principal_id, reason` | adminのみ（bootstrap admin自身の失効は不可）。失効記録は追記専用で、以後の認証・新規割当・コマンド登録を拒否 |
 | `scope` | `project_id, scope_revision, reason, checks` | admin/coordinator |
 | `assign` | `project_id, check_id, role, principal_id, task_id, operation_id, attempt_id` | admin/coordinator。roleはimplementer/verifier |
 | `start` | `project_id, check_id, check_revision, owner_generation, attempt_id` | 割当済みimplementer |
@@ -91,7 +93,7 @@ design/implementation/test/review/integration/acceptance。
 チェックIDのentity/stage/criterion IDは後から別の意味へ変更しない。
 `contributors`は管理側が設定し、過去の実装割当主体も自己確認から除外する。
 同一scope_revisionを別内容へ変更しない。スコープ変更は新しい版と理由を必要とし、
-旧N/Aを含め現行版へ自動流用しない。削除されたcheckの履歴は保持する。
+新規追加・再有効化・定義変更のあった項目、その推移的依存先、および現行N/Aの申告/判定を持つ項目のみ `check_revision` を更新して再確認対象とする（無関係かつ定義不変の `verified` 項目は維持する）。削除されたcheckの履歴は保持する。
 
 ### 版・担当・証拠
 
@@ -152,14 +154,15 @@ HTTP応答上限内へ収める。省略した長文をもとに合否や分母�
 - `checklist.py serve --data DIR --port 8766`
 - `checklist.py --url http://127.0.0.1:8766 --token-file FILE request OP --json INPUT`
 - `... principal-add --principal NAME --role ROLE --project PROJECT --token-out FILE`
+- `... principal-revoke --principal NAME --reason REASON [--request-id ID]`
 - `... progress --project PROJECT` / `... history --project PROJECT --check CHECK`
-- `... export --project PROJECT --out DIR`：JSON/Markdownの読取専用スナップショット。
-- `... evidence-add` / `... inspect`：ファイルbytesとAPIの間を安全に接続する補助。
+- `... export --project PROJECT --out DIR`：JSON/Markdownの読取専用スナップショット。POSIXでは `flock` による排他ロックを使う。
+- `... evidence-add` / `... inspect`：ファイルbytesとAPIの間を安全に接続する補助（`inspect` は一時ファイル経由で原子書き込み）。
 - `... notify --project PROJECT --relay-data DIR`：確定eventを既存Board.postへ参照通知。
   event IDから決まるmessage IDで再送。同じ通知から再確認を自動発火しない。
 - `... watch --project PROJECT --out DIR --interval 5 [--relay-data DIR]`：進捗を定期取得し、
-  必要なら参照通知を配送する。AI・CLI・検査を自動起動しない。接続失敗時は古い取得時刻を保ち、
-  更新未取得と表示する。`--cycles N` で有限回の確認もできる。
+  必要なら参照通知を配送する（前回通知済みの `next_after` カーソルを保持）。AI・CLI・検査を自動起動しない。
+  接続失敗時は古い取得時刻を保ち更新未取得と表示し、書き出し失敗時も常駐ループを落とさず継続する。`serve` / `watch` とも `SIGINT`・`SIGTERM` で安全に停止する。`--cycles N` で有限回の確認もできる。
 
 ## 担当範囲
 

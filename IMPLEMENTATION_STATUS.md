@@ -1,27 +1,29 @@
 # 常駐AI主導コーディング 実装状況
 
-更新日: 2026-12-02（日本時間）
+更新日: 2026-12-05（日本時間）
 
 設計基準: `shared-dev-context-v0.2`  
-ランタイム: `runtime-v0.4`
+ランタイム: `runtime-v0.5.1`
 
 ## 今回の実装範囲
 
 | 項目 | 状態 | 確認先 |
 | --- | --- | --- |
 | v0.1メッセージ・既読・書き出し | 既存互換で同梱 | `runtime/relay.py` |
-| ID別の単一正本台帳 | SQLiteで実装 | `runtime/ledger.py` |
+| ID別の単一正本台帳 | SQLiteで実装（スキーマ v4） | `runtime/ledger.py` |
 | 個別認証、役割、対象プロジェクト、担当世代・試行 | APIで検証 | `runtime/ledger.py` |
-| 証拠の内容取込・固定・ハッシュ照合 | 実装 | `evidence` / `inspect` |
+| プリンシパルの追記専用失効（トークン即時無効化） | v0.5.0で実装 | `principal_revoke` / `principal-revoke` |
+| 証拠の内容取込・固定・ハッシュ照合・キャッシュ非重複化 | 実装（v0.4.1で `requests` キャッシュの Base64 重複排除） | `evidence` / `inspect` |
 | 一次申告と独立した二次判定 | 別の入口・履歴・権限で実装 | `submit` / `verify` |
-| 古い試行、N/A、関連変更・依存先の失効 | 実装 | `revise` / `scope` / 進捗導出 |
-| 全対象IDの進捗、理由・根拠・次の対応 | JSON/Markdownで実装 | `progress` / `export` |
-| 定期取得と連絡帳への参照配送 | 読取・配送の常駐処理を実装 | `watch` / `notify` |
+| 古い試行、N/A、関連変更・依存先の失効・差分スコープ改訂 | 実装（v0.5.0で無関係な `verified` 項目を維持） | `revise` / `scope` / 進捗導出 |
+| 全対象IDの進捗、理由・根拠・次の対応 | JSON/Markdownで実装（検査失敗時の案内改善） | `progress` / `export` |
+| 定期取得と連絡帳への参照配送 | 読取・配送の常駐処理を実装（`after` カーソル維持・`SIGTERM`・`flock` 対応） | `watch` / `notify` |
 | 登録コマンドの不変版・専用runner権限 | 実装 | `command_register` / `runner` role |
-| 固定成果物の検査実行、終了結果とstdout/stderr | Linux/WSLで実装 | `runtime/runner.py` / `run_claim` / `run_finish` |
+| 固定成果物の検査実行、終了結果とstdout/stderr | Linux/WSLで実装（時刻巻き戻り・権限変更耐性） | `runtime/runner.py` / `run_claim` / `run_finish` |
 | runと対象版・両担当・入力hashの結合 | 実装 | `run_request` / `run_inspect` / `independent_rerun` |
 | 再送時の重複起動防止・結果不明の扱い | 永続状態と単一claimで実装 | `runtime/runner.py` |
-| 検査要求の自動配送・runner常駐キュー | 実装。指定プロジェクトの担当分を順次実行し、中断した記録を回収 | `runtime/dispatcher.py` / `GET /v1/dispatch-queue` |
+| 検査要求の自動配送・runner常駐キュー | 実装（v0.5.0で未claim失効行の自動除去トリガーを追加） | `runtime/dispatcher.py` / `GET /v1/dispatch-queue` |
+| 自動テスト・デモ検証 CI | v0.5.1で実装 | `.github/workflows/test.yml` |
 | モデルAPI・Codex/Claude等の自動起動と割当 | 未実装 | 接続先・権限・予算を決めて追加 |
 | 作業フォルダ変更の自動検出 | 未実装 | 現在は管理側が基準版変更を登録 |
 | クラウド・複数ホスト間の接続 | 未実装 | 現在はloopbackのみ |

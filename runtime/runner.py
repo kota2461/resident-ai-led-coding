@@ -33,7 +33,7 @@ from execution_contract import (RunContractError, identifier, input_path,
                                 manifest_digest, validate_manifest)
 
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 MAX_INPUT_BYTES = 1024 * 1024
 MAX_PIN_BYTES = 256 * 1024 * 1024
 STATE_LIMIT = 2 * 1024 * 1024
