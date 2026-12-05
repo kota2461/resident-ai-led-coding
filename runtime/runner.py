@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import platform
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
@@ -32,7 +33,7 @@ from execution_contract import (RunContractError, identifier, input_path,
                                 manifest_digest, validate_manifest)
 
 
-VERSION = "0.4"
+VERSION = "0.4.1"
 MAX_INPUT_BYTES = 1024 * 1024
 MAX_PIN_BYTES = 256 * 1024 * 1024
 STATE_LIMIT = 2 * 1024 * 1024
@@ -248,13 +249,43 @@ def _kill_group(pid, sig):
         pass
 
 
+def _cleanup_tempdir(path):
+    """子プロセスが権限を絞ったディレクトリでも結果記録を妨げず後始末する。"""
+    root = Path(path)
+    if not root.exists():
+        return
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        current_path = Path(current)
+        for name in dirs:
+            target = current_path / name
+            if not target.is_symlink():
+                try:
+                    os.chmod(target, 0o700)
+                except OSError:
+                    pass
+        for name in files:
+            target = current_path / name
+            if not target.is_symlink():
+                try:
+                    os.chmod(target, 0o600)
+                except OSError:
+                    pass
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def _execute(manifest, inputs, before_launch, after_launch):
     """Return only supervisor-observed fields; never grant verification itself."""
     if os.name != "posix":
         raise RunnerError("This runner requires Linux/WSL; no command was started")
     if not _pins_match(manifest):
         return _empty_result("runner_error", "Registered executable or pinned file changed or is unavailable")
-    with tempfile.TemporaryDirectory(prefix="relay-input-") as work, tempfile.TemporaryDirectory(prefix="relay-temp-") as temp:
+    work = tempfile.mkdtemp(prefix="relay-input-")
+    temp = tempfile.mkdtemp(prefix="relay-temp-")
+    try:
         directory = Path(work)
         for relative, item in inputs.items():
             destination = directory.joinpath(*relative.split("/"))
@@ -367,14 +398,19 @@ def _execute(manifest, inputs, before_launch, after_launch):
                 outcome, error = "runner_error", "A pinned command file changed during execution"
             else:
                 outcome = "passed" if exit_code == 0 else "failed"
+        # NTP や WSL2 の時刻補正による壁時計の巻き戻りで run_finish が永続拒否されるのを防ぐ。
+        finished_at = max(started_at, _now())
         result = {"outcome": outcome, "exit_code": exit_code, "started_at": started_at,
-                  "finished_at": _now(), "duration_ms": int((time.monotonic() - start) * 1000),
+                  "finished_at": finished_at, "duration_ms": int((time.monotonic() - start) * 1000),
                   "environment": _environment(), "inputs_unchanged": unchanged, "error": error}
         for name in ("stdout", "stderr"):
             result[name + "_base64"] = base64.b64encode(captured[name]).decode("ascii")
             result[name + "_bytes"] = totals[name]
             result[name + "_truncated"] = totals[name] > len(captured[name])
         return result
+    finally:
+        _cleanup_tempdir(work)
+        _cleanup_tempdir(temp)
 
 
 def _remote_run(client, project, run_id):

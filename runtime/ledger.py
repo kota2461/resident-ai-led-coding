@@ -159,6 +159,15 @@ def _run_log(encoded, field):
     return base64.b64encode(raw).decode("ascii")
 
 
+def _strip_content_base64(value):
+    # 大きな不変バイナリは evidence テーブルに正本があるため、イベントや要求キャッシュから除外する。
+    if isinstance(value, dict):
+        return {key: _strip_content_base64(item) for key, item in value.items() if key != "content_base64"}
+    if isinstance(value, list):
+        return [_strip_content_base64(item) for item in value]
+    return value
+
+
 def _definition(value):
     fields = {"check_id", "entity_id", "entity_label", "entity_type", "stage",
               "requirement_id", "criterion_id", "criterion_revision", "expected_result",
@@ -639,6 +648,28 @@ class Ledger:
             sequence = self._event(db, actor, "bootstrap", {"principal_id": "admin", "role": "admin"})
             return dict(actor, created_at=timestamp, event_sequence=sequence)
 
+    def _hydrate_cached_response(self, db, operation, response):
+        # キャッシュ保存時に省略した content_base64 を不変の evidence 正本から復元する。
+        if operation == "inspect":
+            project = response["project_id"]
+            for item in response.get("evidence", []):
+                if "content_base64" not in item:
+                    item["content_base64"] = self._evidence(db, project, item["evidence_id"], content=True)["content_base64"]
+        elif operation == "run_claim":
+            project = response["project_id"]
+            for item in response.get("inputs", []):
+                if "content_base64" not in item:
+                    item["content_base64"] = self._evidence(db, project, item["evidence_id"], content=True)["content_base64"]
+        elif operation == "run_inspect":
+            result = response.get("result")
+            if isinstance(result, dict):
+                project = response["request"]["project_id"]
+                for stream in ("stdout", "stderr"):
+                    meta = result.get(stream)
+                    if isinstance(meta, dict) and "content_base64" not in meta:
+                        meta["content_base64"] = self._evidence(db, project, meta["evidence_id"], content=True)["content_base64"]
+        return response
+
     def apply(self, token, operation, payload):
         if not isinstance(operation, str):
             raise LedgerError("Unknown operation")
@@ -651,28 +682,19 @@ class Ledger:
             if cached:
                 if cached["operation"] != operation or cached["payload_hash"] != fingerprint:
                     raise LedgerError("request_id was already used with a different operation or payload", 409)
-                return json.loads(cached["response_json"])
+                return self._hydrate_cached_response(db, operation, json.loads(cached["response_json"]))
             if operation != "principal":
                 self._project_access(actor, data["project_id"])
             response = getattr(self, "_op_" + operation)(db, actor, data)
-            event_data = dict(response)
-            if operation == "inspect":
-                event_data["evidence"] = [{key: value for key, value in item.items() if key != "content_base64"}
-                                          for item in response["evidence"]]
-            if operation in {"run_claim", "run_inspect"}:
-                # Keep large immutable bytes in evidence and the explicit
-                # retrieval response, not in event/history projections.
-                def references(value):
-                    if isinstance(value, dict):
-                        return {key: references(item) for key, item in value.items() if key != "content_base64"}
-                    if isinstance(value, list):
-                        return [references(item) for item in value]
-                    return value
-                event_data = references(event_data)
-            event_sequence = self._event(db, actor, operation, event_data, data.get("project_id"), data.get("check_id"))
+            if operation in {"inspect", "run_claim", "run_inspect"}:
+                stored_response = _strip_content_base64(response)
+            else:
+                stored_response = dict(response)
+            event_sequence = self._event(db, actor, operation, stored_response, data.get("project_id"), data.get("check_id"))
             response["event_sequence"] = event_sequence
+            stored_response["event_sequence"] = event_sequence
             db.execute("INSERT INTO requests VALUES(?,?,?,?,?,?)", (actor["principal_id"], data["request_id"], operation,
-                       fingerprint, _json(response), _now()))
+                       fingerprint, _json(stored_response), _now()))
             return response
 
     def _op_principal(self, db, actor, data):

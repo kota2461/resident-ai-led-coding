@@ -332,6 +332,41 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(self.marker.exists())
         self.assertIsNone(self.view()["claim"])
 
+    def test_clock_rollback_clamps_finished_at_so_run_finish_succeeds(self):
+        # 実行中に壁時計が巻き戻っても finished_at >= started_at にクランプされ受理されることを検証する。
+        self.job("print('ok')\n")
+        real_now = runner._now
+        started = "2026-12-05T12:00:10.000000Z"
+        rolled_back = "2026-12-05T12:00:05.000000Z"
+        calls = {"count": 0}
+
+        def skewed_now():
+            calls["count"] += 1
+            # _execute 内で started_at を取得した後の finished_at で巻き戻りを模擬する。
+            if calls["count"] == 4:
+                return started
+            if calls["count"] == 5:
+                return rolled_back
+            return real_now()
+
+        with mock.patch.object(runner, "_now", side_effect=skewed_now):
+            result = self.execute()
+        self.assertEqual(result["outcome"], "passed")
+        stored = self.view()["result"]
+        self.assertGreaterEqual(stored["finished_at"], stored["started_at"])
+
+    def test_restricted_workdir_permissions_do_not_lose_run_result(self):
+        # 子プロセスが作業ディレクトリ配下を書き込み不可にしても、後始末失敗で結果が失われないことを検証する。
+        self.job("from pathlib import Path\n"
+                 "sub = Path('locked-dir')\n"
+                 "sub.mkdir()\n"
+                 "(sub / 'note.txt').write_text('x')\n"
+                 "sub.chmod(0o500)\n"
+                 "print('completed')\n")
+        result = self.execute()
+        self.assertEqual(result["outcome"], "passed")
+        self.assertEqual(self.log(), b"completed\n")
+
 
 if __name__ == "__main__":
     unittest.main()

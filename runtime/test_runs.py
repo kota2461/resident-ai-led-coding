@@ -279,6 +279,27 @@ class RunTests(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("UPDATE evidence SET content=? WHERE evidence_id=?", (b"forged", run["id"] + ":stdout"))
 
+    def test_run_claim_and_run_inspect_replay_rehydrates_without_storing_base64_in_requests(self):
+        # run_claim / run_inspect の冪等キャッシュにバイナリが複製されず、再送時に完全復元されることを検証する。
+        self.scope()
+        report = self.ready()
+        run = self.request_run(report)
+        claim_payload = {"project_id": "demo", "check_id": "check-a", "run_id": run["id"], "claim_id": "claim-cache"}
+        claimed = self.op("run_claim", claim_payload, "runner-a", request_id="claim-cache-req")
+        self.assertTrue(claimed["inputs"][0]["content_base64"])
+        self.finish(run, {"payload": claim_payload})
+        assignment = self.assignments[("check-a", "verifier")]
+        inspect_payload = dict(self.target("check-a", assignment), report_id=report["id"], run_id=run["id"])
+        inspected = self.op("run_inspect", inspect_payload, "verify-a", request_id="inspect-run-cache-req")
+        self.assertTrue(inspected["result"]["stdout"]["content_base64"])
+        with sqlite3.connect(self.ledger.db_path) as db:
+            for principal, req_id in (("runner-a", "claim-cache-req"), ("verify-a", "inspect-run-cache-req")):
+                stored = db.execute("SELECT response_json FROM requests WHERE principal_id=? AND request_id=?",
+                                    (principal, req_id)).fetchone()[0]
+                self.assertNotIn("content_base64", stored)
+        self.assertEqual(self.op("run_claim", claim_payload, "runner-a", request_id="claim-cache-req"), claimed)
+        self.assertEqual(self.op("run_inspect", inspect_payload, "verify-a", request_id="inspect-run-cache-req"), inspected)
+
 
 if __name__ == "__main__":
     unittest.main()

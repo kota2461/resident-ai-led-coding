@@ -9,8 +9,10 @@ import contextlib
 import http.client
 import io
 import json
+import os
 from pathlib import Path
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -371,6 +373,67 @@ class ChecklistPollingTests(unittest.TestCase):
         self.assertEqual(response["sync_state"], "snapshot")
         self.assertFalse(response["notification"]["delivered"])
         self.assertIn("relay unavailable", response["notification"]["error"])
+
+    def test_watch_export_failure_does_not_crash_loop_and_advances_notify_cursor(self):
+        # 書き出し失敗で常駐ループが落ちないことと、notify の after カーソルが引き継がれることを検証する。
+        snapshot = self.snapshot()
+        client = mock.Mock(spec=checklist.Client)
+        client.progress.return_value = snapshot
+        output = self.root / "watch-resilience"
+        stdout, stderr = io.StringIO(), io.StringIO()
+        real_export = checklist.export_snapshot
+        export_calls = 0
+
+        def flaky_export(snap, out, state="snapshot"):
+            nonlocal export_calls
+            export_calls += 1
+            if export_calls == 1:
+                raise checklist.ClientError("temporary export lock busy")
+            return real_export(snap, out, state=state)
+
+        after_calls = []
+
+        def fake_notify(cli, project, relay_data, recipients, after=0):
+            after_calls.append(after)
+            return {"delivered_or_already_present": 1, "next_after": after + 5}
+
+        with mock.patch.object(checklist, "Client", return_value=client), \
+                mock.patch.object(checklist, "export_snapshot", side_effect=flaky_export), \
+                mock.patch.object(checklist, "notify", side_effect=fake_notify), \
+                mock.patch.object(checklist.time, "sleep"), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            result = checklist.main(self.watch_args(output, cycles=3, relay=self.root / "relay"))
+        self.assertEqual(result, 0)
+        self.assertEqual(export_calls, 3)
+        self.assertEqual(after_calls, [0, 5])
+        err_record = json.loads(stderr.getvalue())
+        self.assertEqual(err_record["sync_state"], "export_failed")
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[-1]["notification"]["next_after"], 10)
+
+    @unittest.skipUnless(os.name == "posix", "SIGTERM graceful shutdown requires POSIX")
+    def test_serve_handles_sigterm_gracefully(self):
+        # checklist.py serve が SIGTERM で異常終了せず終了コード 0 で停止することを検証する。
+        data_dir = self.root / "sigterm-service"
+        admin_file = self.root / "sigterm-admin.token"
+        subprocess.run([sys.executable, str(SCRIPT), "init", "--data", str(data_dir),
+                        "--admin-token-out", str(admin_file)], check=True, capture_output=True)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        process = subprocess.Popen([sys.executable, str(SCRIPT), "serve", "--data", str(data_dir), "--port", str(port)],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            ready = process.stdout.readline()
+            self.assertIn("listening", ready)
+            process.send_signal(signal.SIGTERM)
+            _, stderr = process.communicate(timeout=5)
+            self.assertEqual(process.returncode, 0, stderr)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=5)
 
 
 if __name__ == "__main__":

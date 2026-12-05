@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+from contextlib import contextmanager
 from copy import deepcopy
 import hashlib
 import http.client
@@ -19,8 +20,11 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import sqlite3
 import sys
+import tempfile
+import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 import uuid
@@ -29,7 +33,7 @@ from ledger import Ledger, LedgerError
 from relay import Board, RelayError, atomic_write, decode_json, encode_json, slug, utc_now
 
 
-VERSION = "0.4"
+VERSION = "0.4.1"
 REQUEST_LIMIT = 2 * 1024 * 1024
 RESPONSE_LIMIT = 24 * 1024 * 1024
 EVIDENCE_LIMIT = 1024 * 1024
@@ -378,6 +382,33 @@ def markdown(snapshot):
     return "\n".join(lines) + "\n"
 
 
+@contextmanager
+def _export_lock(directory):
+    """出力先の同時書き出しを防ぐ。POSIXではプロセス異常終了時に自動解放されるflockを使う。"""
+    lock_path = directory / ".progress-export.lock"
+    if os.name == "posix":
+        import fcntl
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ClientError("Export directory is busy; another exporter is running") from exc
+            yield
+        finally:
+            os.close(fd)
+    else:
+        try:
+            lock_fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as exc:
+            raise ClientError("Export directory is busy; stop other exporters before clearing a stale .progress-export.lock") from exc
+        try:
+            os.close(lock_fd)
+            yield
+        finally:
+            lock_path.unlink(missing_ok=True)
+
+
 def export_snapshot(snapshot, out, state="snapshot"):
     value = deepcopy(snapshot)
     value["sync_state"] = state
@@ -385,17 +416,9 @@ def export_snapshot(snapshot, out, state="snapshot"):
     directory = Path(out).expanduser().absolute()
     directory.mkdir(parents=True, exist_ok=True)
     json_path, md_path = directory / "progress.json", directory / "progress.md"
-    lock_path = directory / ".progress-export.lock"
-    try:
-        lock_fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError as exc:
-        raise ClientError("Export directory is busy; stop other exporters before clearing a stale .progress-export.lock") from exc
-    try:
-        os.close(lock_fd)
+    with _export_lock(directory):
         atomic_write(json_path, encode_json(value))
         atomic_write(md_path, markdown(value).encode("utf-8"))
-    finally:
-        lock_path.unlink(missing_ok=True)
     return {"progress_json": str(json_path), "progress_md": str(md_path),
             "snapshot_id": value.get("snapshot_id"), "as_of": value.get("as_of"),
             "sync_state": state}
@@ -576,6 +599,18 @@ def run(args):
                 "initialized": True}
     if args.command == "serve":
         with make_server(args.data, args.port) as server:
+            shutdown_started = threading.Event()
+
+            def _request_shutdown(signum, frame):
+                if not shutdown_started.is_set():
+                    shutdown_started.set()
+                    # serve_forever() のスレッド内から shutdown() を直接呼ぶとデッドロックするため別スレッドで停止する。
+                    threading.Thread(target=server.shutdown, daemon=True).start()
+
+            installed = {}
+            for sig in (signal.SIGINT, getattr(signal, "SIGTERM", None)):
+                if sig is not None:
+                    installed[sig] = signal.signal(sig, _request_shutdown)
             print(json.dumps({"listening": f"http://127.0.0.1:{server.server_address[1]}",
                               "data_dir": str(Path(args.data).expanduser().absolute()),
                               "version": VERSION}, ensure_ascii=False), flush=True)
@@ -583,6 +618,9 @@ def run(args):
                 server.serve_forever(poll_interval=0.25)
             except KeyboardInterrupt:
                 pass
+            finally:
+                for sig, previous in installed.items():
+                    signal.signal(sig, previous)
         return None
     client = Client(args.url, args.token_file)
     if args.command == "request":
@@ -695,9 +733,20 @@ def run(args):
                 if read_limited(destination, EVIDENCE_LIMIT) != raw:
                     raise ClientError("Evidence output already contains different content")
             else:
-                fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(raw)
+                # 書き込み途中の破損ファイルが残らないよう、一時ファイルへ fsync 後に原子置換する。
+                fd, temp_name = tempfile.mkstemp(prefix=".artifact-", suffix=".tmp", dir=output)
+                try:
+                    os.chmod(temp_name, 0o600)
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(raw)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.replace(temp_name, destination)
+                finally:
+                    try:
+                        os.unlink(temp_name)
+                    except FileNotFoundError:
+                        pass
             files.append({"evidence_id": identifier, "name": evidence["name"],
                           "sha256": evidence["sha256"], "path": str(destination)})
         return {"report_id": args.report, "retrieved": files,
@@ -709,30 +758,70 @@ def run(args):
     if args.command == "watch":
         if not 1 <= args.interval <= 3600 or args.cycles < 0:
             raise ClientError("interval must be 1-3600 seconds and cycles must be non-negative")
-        last_snapshot, cycle = None, 0
+        last_snapshot, cycle, notify_after = None, 0, 0
+        stopping = False
+        sleeping = False
+
+        class _StopWatch(BaseException):
+            pass
+
+        def _handle_stop(signum, frame):
+            nonlocal stopping
+            stopping = True
+            if sleeping:
+                raise _StopWatch()
+
+        installed = {}
+        for sig in (signal.SIGINT, getattr(signal, "SIGTERM", None)):
+            if sig is not None:
+                installed[sig] = signal.signal(sig, _handle_stop)
         try:
-            while args.cycles == 0 or cycle < args.cycles:
+            while not stopping and (args.cycles == 0 or cycle < args.cycles):
                 cycle += 1
                 try:
-                    last_snapshot = client.progress(args.project)
-                    result = export_snapshot(last_snapshot, args.out)
-                    if args.relay_data:
-                        try:
-                            result["notification"] = notify(client, args.project, args.relay_data, args.to)
-                        except (ClientError, RelayError, OSError) as exc:
-                            result["notification"] = {"delivered": False, "error": str(exc),
-                                                      "notice": "Progress was fetched; ledger results remain accepted. Retry notification separately."}
-                    print(json.dumps(result, ensure_ascii=False), flush=True)
+                    fetched = client.progress(args.project)
                 except (ClientError, RelayError, OSError) as exc:
                     if last_snapshot is not None:
-                        export_snapshot(last_snapshot, args.out, state="offline")
+                        try:
+                            export_snapshot(last_snapshot, args.out, state="offline")
+                        except (ClientError, RelayError, OSError) as export_exc:
+                            print(json.dumps({"error": str(export_exc), "sync_state": "offline_export_failed",
+                                              "last_good_as_of": last_snapshot.get("as_of")}, ensure_ascii=False),
+                                  file=sys.stderr, flush=True)
                     print(json.dumps({"error": str(exc), "sync_state": "offline",
                                       "last_good_as_of": (last_snapshot or {}).get("as_of")}, ensure_ascii=False),
                           file=sys.stderr, flush=True)
-                if args.cycles == 0 or cycle < args.cycles:
-                    time.sleep(args.interval)
-        except KeyboardInterrupt:
+                else:
+                    last_snapshot = fetched
+                    try:
+                        result = export_snapshot(last_snapshot, args.out)
+                    except (ClientError, RelayError, OSError) as exc:
+                        print(json.dumps({"error": str(exc), "sync_state": "export_failed",
+                                          "last_good_as_of": last_snapshot.get("as_of")}, ensure_ascii=False),
+                              file=sys.stderr, flush=True)
+                    else:
+                        if args.relay_data:
+                            try:
+                                notification = notify(client, args.project, args.relay_data, args.to, after=notify_after)
+                                notify_after = notification.get("next_after", notify_after)
+                                result["notification"] = notification
+                            except (ClientError, RelayError, OSError) as exc:
+                                result["notification"] = {"delivered": False, "error": str(exc),
+                                                          "notice": "Progress was fetched; ledger results remain accepted. Retry notification separately."}
+                        print(json.dumps(result, ensure_ascii=False), flush=True)
+                if not stopping and (args.cycles == 0 or cycle < args.cycles):
+                    try:
+                        sleeping = True
+                        time.sleep(args.interval)
+                    except _StopWatch:
+                        break
+                    finally:
+                        sleeping = False
+        except (KeyboardInterrupt, _StopWatch):
             pass
+        finally:
+            for sig, previous in installed.items():
+                signal.signal(sig, previous)
         return None
     raise ClientError("Unknown command")
 

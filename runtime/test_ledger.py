@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 
@@ -651,6 +652,22 @@ class LedgerTests(unittest.TestCase):
         self.assertFalse(snapshot["summary"]["complete"])
         self.assertNotEqual(self.row()["display_status"], "verified")
         self.assertEqual(len(self.ledger.history(self.tokens["viewer"], "demo", "check-a")["reports"]), 1)
+
+    def test_requests_cache_omits_evidence_base64_and_rehydrates_on_replay(self):
+        # inspect の応答に含まれる巨大な content_base64 を requests テーブルへ重複保存しないことを検証する。
+        self.scope()
+        report = self.ready()
+        assignment = self.assignments[("check-a", "verifier")]
+        payload = dict(self.target("check-a", assignment, report["payload"]["check_revision"]),
+                       report_id=report["id"])
+        first = self.op("inspect", payload, "verify-a", request_id="inspect-replay-fixed")
+        self.assertTrue(first["evidence"][0]["content_base64"])
+        with sqlite3.connect(self.ledger.db_path) as db:
+            cached = db.execute("SELECT response_json FROM requests WHERE principal_id=? AND request_id=?",
+                                ("verify-a", "inspect-replay-fixed")).fetchone()[0]
+        self.assertNotIn("content_base64", cached)
+        replayed = self.op("inspect", payload, "verify-a", request_id="inspect-replay-fixed")
+        self.assertEqual(replayed, first)
 
 
 if __name__ == "__main__":
