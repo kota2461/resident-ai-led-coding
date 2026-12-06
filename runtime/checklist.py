@@ -33,7 +33,7 @@ from ledger import Ledger, LedgerError
 from relay import Board, RelayError, atomic_write, decode_json, encode_json, slug, utc_now
 
 
-VERSION = "0.7.1"
+VERSION = "0.7.2"
 REQUEST_LIMIT = 2 * 1024 * 1024
 RESPONSE_LIMIT = 24 * 1024 * 1024
 EVIDENCE_LIMIT = 1024 * 1024

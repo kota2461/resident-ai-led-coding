@@ -1,4 +1,4 @@
-# 非AI進行オーケストレーター v0.7.1 設計契約（プロトタイプ）
+# 非AI進行オーケストレーター v0.7.2 設計契約（プロトタイプ）
 
 設計ID: `SPEC-ORCH-001` / 実装: `runtime/orchestrator.py` / デモ: `runtime/orchestrator_demo.py`
 
