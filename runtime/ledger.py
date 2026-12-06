@@ -1657,6 +1657,7 @@ class Ledger:
                     assignments=assignments, self_report=self_report, secondary_check=secondary,
                     display_status=status, blockers=blockers, stale_reasons=sorted(set(stale_reasons)), tags=tags,
                     next_action=next_action, dependency_blockers=[], execution=execution,
+                    registered_execution=check["definition"].get("execution"),
                     history_counts={"definitions": len(records.get("definition", [])), "assignments": len(records.get("assignment", [])),
                                     "reports": len(reports), "verifications": len(verifications),
                                     "inspections": len(records.get("inspection", [])), "blocker_events": len(records.get("blocker", [])),

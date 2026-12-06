@@ -143,7 +143,7 @@ class OrchestratorTests(unittest.TestCase):
             "summary": {"complete": False},
             "checks": [{
                 "check_id": "check-run", "display_status": "review_pending",
-                "method": "independent_rerun", "execution": {"state": "running"},
+                "method": "independent_rerun", "execution": {"state": "running", "current": True},
                 "dependencies": [], "blockers": [], "dependency_blockers": [],
                 "tags": [], "assignments": {}, "contributors": ["impl-a"],
             }],
@@ -216,6 +216,12 @@ class OrchestratorTests(unittest.TestCase):
             def questions(self, project_id):
                 return {"open_questions": []}
 
+            def request(self, method, path):
+                return {"events": [{"sequence": seq["val"], "operation": "submit",
+                                    "check_id": "check-good", "principal_id": "impl-a",
+                                    "data": {"attempt_id": "att-2", "owner_generation": 1,
+                                             "check_revision": 1}}], "has_more": False}
+
         real_run = orchestrator._run_adapter
 
         def tracked_run(adapter, packet, url):
@@ -245,6 +251,105 @@ class OrchestratorTests(unittest.TestCase):
                                         "http://127.0.0.1:8766")
         self.assertFalse(res["ok"])
         self.assertTrue(res["timed_out"])
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    def setUp(self):
+        from test_runs import RunTests
+        self.fixture = RunTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.root = self.fixture.data.parent
+        self.python = str(Path(sys.executable).resolve())
+        self.cfg = OrchestratorTests._valid_config(self)
+        self.client = mock.Mock()
+        f = self.fixture
+        self.client.progress.side_effect = lambda project: f.snapshot()
+        self.client.questions.side_effect = lambda project: f.ledger.questions(f.tokens["coord"], project)
+        self.client.apply.side_effect = lambda op, payload: f.ledger.apply(f.tokens["coord"], op, payload)
+        from urllib.parse import parse_qs, urlsplit
+        def events(method, path):
+            after = int(parse_qs(urlsplit(path).query)["after"][0])
+            return f.ledger.events(f.tokens["coord"], "demo", after)
+        self.client.request.side_effect = events
+        self.service = orchestrator.Orchestrator(self.cfg, self.root / "state", self.client)
+
+    def question(self, check, mode="blocking"):
+        self.fixture.op("question_open", {
+            "project_id": "demo", "check_id": check, "question_id": "q-" + check,
+            "mode": mode, "title": "Choice", "question": "Which option?",
+            "options": [{"id": key, "label": key, "summary": key} for key in ("A", "B")],
+            "default_behavior": "wait", "impact": "display"
+        }, "impl-a")
+
+    def test_old_queue_does_not_block_revision_or_new_report(self):
+        f = self.fixture
+        f.scope()
+        report = f.ready()
+        f.request_run(report)
+        self.assertEqual(self.service.run_cycle(dry_run=True)["status"], "waiting_for_runner")
+        f.revise()
+        self.assertFalse(f.row()["execution"]["current"])
+        self.assertEqual(self.service.run_cycle(dry_run=True)["actions"][0]["reason"], "stale")
+        f.submit()
+        with mock.patch.object(orchestrator, "_run_adapter", wraps=orchestrator._run_adapter) as run:
+            self.service.run_cycle(max_tasks=1)
+        packet = run.call_args.args[1]
+        self.assertEqual(packet["dispatch_reason"], "request_run")
+        self.assertEqual(packet["execution"]["state"], "not_requested")
+        self.assertEqual(packet["definition"]["execution"], f.definition()["execution"])
+
+    def test_cross_review_without_independent_slot_defers(self):
+        f = self.fixture
+        f.scope()
+        f.ready()
+        self.cfg["mode"] = "cross_review"
+        self.cfg["workers"].append({"worker_id": "agent-b", "implementer": {"principal_id": "impl-b"}})
+        self.assertEqual(self.service.run_cycle()["dispatched"], 0)
+        self.cfg["mode"] = "time_slice"
+        self.assertEqual(self.service.run_cycle(dry_run=True)["actions"][0]["worker_id"], "agent-a")
+
+    def test_fresh_worker_receives_only_target_answer(self):
+        f = self.fixture
+        f.scope([f.definition(), f.definition("check-b")])
+        for check in ("check-a", "check-b"):
+            self.question(check)
+            f.op("question_answer", {"project_id": "demo", "question_id": "q-" + check,
+                 "status": "answered", "selected_option": "B", "answer": "use B for " + check}, "coord")
+        output = self.root / "received.json"
+        self.cfg["workers"][0]["implementer"]["argv"] = [
+            self.python, "-c",
+            "import os, shutil, sys; shutil.copyfile(os.environ['AI_RELAY_PACKET_FILE'], sys.argv[1])",
+            str(output),
+        ]
+        self.service.run_cycle(max_tasks=1)
+        questions = json.loads(output.read_text(encoding="utf8"))["resolved_questions"]
+        self.assertEqual([q["question_id"] for q in questions], ["q-check-a"])
+        self.assertEqual(questions[0]["resolution"]["selected_option"], "b")
+        self.assertEqual(questions[0]["resolution"]["answer"], "use B for check-a")
+
+    def test_unrelated_update_does_not_credit_noop_worker(self):
+        f = self.fixture
+        f.scope([f.definition(), f.definition("check-b")])
+        real_run = orchestrator._run_adapter
+        def concurrent_update(adapter, packet, url):
+            self.question("check-b", "provisional")
+            return real_run(adapter, packet, url)
+        with mock.patch.object(orchestrator, "_run_adapter", side_effect=concurrent_update):
+            cycle = self.service.run_cycle(max_tasks=1)
+        self.assertEqual(cycle["actions"][0]["exit_code"], 0)
+        self.assertFalse(cycle["actions"][0]["progressed"])
+        self.assertEqual(cycle["errors"], 1)
+
+    def test_long_check_ids_can_be_assigned(self):
+        f = self.fixture
+        for length in (120, 128):
+            cid = "x" * length
+            f.scope([dict(f.definition(), check_id=cid)], revision="v" + str(length))
+            for role, principal in (("implementer", "impl-a"), ("verifier", "verify-a")):
+                assigned, new = self.service._ensure_assignment(f.row(cid), role, principal)
+                self.assertTrue(new)
+                self.assertEqual(f.row(cid)["assignments"][role]["task_id"], assigned["task_id"])
 
 
 if __name__ == "__main__":

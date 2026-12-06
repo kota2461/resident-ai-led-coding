@@ -54,10 +54,11 @@ def main(argv=None):
 
     if args.role == "implementer":
         # デモ用: 指定チェックでまだ質問を起票していなければ blocking 質問を登録して他チェックへ譲る。
-        if args.ask_question_check == packet["check_id"] and args.question_marker_dir:
-            marker = Path(args.question_marker_dir) / f"asked-{packet['check_id']}.flag"
-            if not marker.exists():
-                marker.parent.mkdir(parents=True, exist_ok=True)
+        if args.ask_question_check == packet["check_id"]:
+            question_id = f"q-{packet['check_id']}"
+            previous = next((q for q in packet["resolved_questions"]
+                             if q["question_id"] == question_id), None)
+            if previous is None:
                 client.apply("question_open", {
                     "request_id": _fresh("req-q"),
                     "project_id": packet["project_id"],
@@ -74,10 +75,13 @@ def main(argv=None):
                     "default_behavior": f"{packet['check_id']} のみ保留し、他チェックの実装と確認を継続する",
                     "impact": f"{packet['check_id']} のみ保留（無関係なチェックは継続）",
                 })
-                marker.write_text("asked\n", encoding="utf-8")
                 print(json.dumps({"action": "question_open", "check_id": packet["check_id"],
                                   "worker_id": packet["worker_id"]}))
                 return 0
+
+            if previous["resolution"].get("selected_option") != "a":
+                print("The decision requires updating the demo contract", file=sys.stderr)
+                return 1
 
         artifact_id = _fresh("artifact")
         content = json.dumps({

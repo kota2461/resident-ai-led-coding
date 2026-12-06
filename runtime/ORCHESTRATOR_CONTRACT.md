@@ -34,8 +34,8 @@
    - `user_question_blocking` タグ、`blockers`、または `dependency_blockers` を持つチェックは起動候補から除外し、依存のない他チェックを止めずに進める。
    - 実行可能なチェックが 0 件で未回答のユーザー質問（`questions_summary.open > 0`）がある場合は、`status: "waiting_for_user"` と未回答質問 ID 一覧を出力し、AI プロセスを起動せず待機する。
 3. **`independent_rerun` の検査待ち回避**:
-   - `method == "independent_rerun"` かつ `execution.state` が `"queued"` / `"running"` の場合は、`dispatcher` / `runner` の終了を待ち、確認担当 AI を起動しない。
-   - `execution.state == "not_requested"` の場合は、確認担当を起動して `run_request` を依頼させる。
+   - `method == "independent_rerun"` かつ `execution.current == true` で `execution.state` が `"queued"` / `"running"` の場合は、`dispatcher` / `runner` の終了を待ち、確認担当 AI を起動しない。
+   - 現行の提出に対応する検査依頼がまだない場合（旧版の依頼だけがある場合を含む）は、確認担当を起動して `run_request` を依頼させる。
    - `execution.state == "passed"` または失敗確定（`failed` 等）の場合は、確認担当を起動して `inspect` / `run_inspect` → `verify`（合格または差し戻し）を行わせる。
 
 ## 4. 設定ファイル契約（`orchestrator-config.json`）
@@ -83,7 +83,7 @@
    - `AI_RELAY_ROLE`: `"implementer"` または `"verifier"`
    - `AI_RELAY_PROJECT`: 対象 `project_id`
    - `AI_RELAY_CHECK_ID`: 対象 `check_id`
-2. **作業パケット（`packet.json`）**: 対象チェックの定義・最新 `check_revision`・割当（`owner_generation`, `attempt_id`, `task_id`, `operation_id`）・直近の `self_report` / `secondary_check` / `execution`・関連未回答質問・役割別ガイドラインを構造化 JSON で渡す。
+2. **作業パケット（`packet.json`）**: 対象チェックの定義・最新 `check_revision`・割当（`owner_generation`, `attempt_id`, `task_id`, `operation_id`）・直近の `self_report` / `secondary_check` / `execution`・対象チェックの未回答質問と解決済み質問（`resolved_questions` に選択肢と回答本文を含む）・役割別ガイドラインを構造化 JSON で渡す。
 3. **タイムアウトとプロセスグループ停止**: POSIX 環境では `start_new_session=True` で起動し、`timeout_seconds` 超過時はプロセスグループへ `SIGTERM` → `SIGKILL` を送る。
 4. **失敗クールダウン**: 起動失敗・非 0 終了・台帳未更新が起きたチェックにはクールダウン（既定 30 秒）を設定し、1 件の失敗で他のチェックの進行を止めない。
 

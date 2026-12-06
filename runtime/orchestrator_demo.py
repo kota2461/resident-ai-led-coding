@@ -85,13 +85,12 @@ def demonstrate(out, *, mode="cross_review"):
                 "checks": checks,
             })
 
-            marker_dir = output / "question-markers"
             python_exe = str(Path(sys.executable).resolve())
 
             def _impl_argv(with_question):
                 argv = [python_exe, str(ADAPTER), "--role", "implementer"]
                 if with_question:
-                    argv.extend(["--ask-question-check", "check-alpha", "--question-marker-dir", str(marker_dir)])
+                    argv.extend(["--ask-question-check", "check-alpha"])
                 return argv
 
             workers = [

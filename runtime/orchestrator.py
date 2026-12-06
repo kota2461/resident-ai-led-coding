@@ -9,6 +9,7 @@ Python 3.10+ 標準ライブラリのみ。台帳HTTP APIを監視し、依存�
 from __future__ import annotations
 
 import argparse
+import hashlib
 from datetime import datetime, timezone
 import json
 import os
@@ -22,6 +23,7 @@ import sys
 import tempfile
 import time
 import uuid
+from urllib.parse import urlencode
 
 from checklist import Client, ClientError
 from execution_contract import RunContractError, identifier
@@ -220,7 +222,7 @@ def _classify_check(row):
     status = row.get("display_status")
     tags = row.get("tags", [])
     execution = row.get("execution") or {}
-    exec_state = execution.get("state")
+    exec_state = execution.get("state") if execution.get("current") else "not_requested"
 
     # 登録検査が実行中・キュー待ちの間は確認担当 AI を起動せず runner の完了を待つ。
     if row.get("method") == "independent_rerun" and exec_state in {"queued", "running"}:
@@ -477,7 +479,9 @@ class Orchestrator:
 
         # 別ワーカー枠（クロスレビュー）を最優先する。
         cross = [w for w in eligible if w["worker_id"] not in author_workers]
-        pool = cross if cross else eligible
+        if self.config["mode"] == "cross_review" and not cross:
+            return None, None
+        pool = cross or eligible
 
         if existing_principal:
             for w in pool:
@@ -576,24 +580,29 @@ class Orchestrator:
         existing = (row.get("assignments") or {}).get(role)
         if existing and existing.get("principal_id") == principal_id:
             return existing, False
-        suffix = uuid.uuid4().hex[:12]
+        suffix = uuid.uuid4().hex
+        check_key = hashlib.sha256(row["check_id"].encode("ascii")).hexdigest()
         payload = {
-            "request_id": f"orch-assign-{row['check_id']}-{role}-{suffix}",
+            "request_id": f"orch-assign-{check_key}-{role}-{suffix}",
             "project_id": self.project_id,
             "check_id": row["check_id"],
             "role": role,
             "principal_id": principal_id,
-            "task_id": f"task-{row['check_id']}-{role}-{suffix}",
-            "operation_id": f"op-{row['check_id']}-{role}",
+            "task_id": f"task-{check_key}-{role}-{suffix}",
+            "operation_id": f"op-{check_key}-{role}",
             "attempt_id": f"attempt-{role}-{suffix}",
         }
         assigned = self.client.apply("assign", payload)
         return assigned, True
 
-    def _build_packet(self, snapshot, candidate, assignment):
+    def _build_packet(self, snapshot, candidate, assignment, questions):
         """ワーカーへ渡す白紙セッション用の作業パケットを構築する。"""
         row = candidate["row"]
         role = candidate["role"]
+        execution = row.get("execution")
+        registered = row.get("registered_execution")
+        if execution and not execution.get("current") and registered:
+            execution = dict(registered, state="not_requested", run_id=None, current=False)
         if role == "implementer":
             instructions = [
                 "対象チェックの期待結果・基準版・前回指摘(secondary_check)を確認し、実装と自己検証を行う。",
@@ -626,15 +635,41 @@ class Orchestrator:
                     "entity_id", "entity_label", "entity_type", "stage",
                     "requirement_id", "criterion_id", "criterion_revision",
                     "expected_result", "required", "baseline", "dependencies",
-                    "method", "execution",
+                    "method",
                 )
-            },
+            } | {"execution": registered},
             "self_report": row.get("self_report"),
             "secondary_check": row.get("secondary_check"),
-            "execution": row.get("execution"),
+            "execution": execution,
             "open_questions": row.get("open_questions", []),
+            "resolved_questions": [
+                q for q in questions.get("resolved_questions", [])
+                if q.get("check_id") == row["check_id"]
+            ],
             "instructions": instructions,
         }
+
+    def _worker_progressed(self, packet, after, through):
+        while after < through:
+            query = urlencode({"project_id": self.project_id, "after": after})
+            page = self.client.request("GET", "/v1/events?" + query)
+            for event in page["events"]:
+                if event["sequence"] > through:
+                    return False
+                if (event["check_id"] != packet["check_id"]
+                        or event["principal_id"] != packet["principal_id"]):
+                    continue
+                if event["operation"] == "question_open":
+                    return True
+                data = event["data"]
+                if (data.get("accepted_current", True)
+                        and all(data.get(key) == packet[key]
+                                for key in ("attempt_id", "owner_generation", "check_revision"))):
+                    return True
+            if not page["has_more"]:
+                break
+            after = page["next_after"]
+        return False
 
     def run_cycle(self, *, max_tasks=4, dry_run=False, stop=None):
         """1巡回（最大 max_tasks 件）を実行し、構造化レポートを返す。"""
@@ -698,11 +733,12 @@ class Orchestrator:
                     self.state["implement_cursor"] += 1
                 else:
                     self.state["verify_cursor"] += 1
-            packet = self._build_packet(snapshot, candidate, assignment)
+                before_seq = assignment["event_sequence"]
+            packet = self._build_packet(snapshot, candidate, assignment, q_view)
             exec_result = _run_adapter(candidate["adapter"], packet, self.config["url"])
             after_snapshot = self.client.progress(self.project_id)
             after_seq = after_snapshot.get("source_sequence", 0)
-            progressed = after_seq > (before_seq + (1 if newly_assigned else 0))
+            progressed = self._worker_progressed(packet, before_seq, after_seq)
 
             action_record = dict(
                 action_plan,
