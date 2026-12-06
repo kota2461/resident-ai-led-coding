@@ -204,6 +204,9 @@ class OrchestratorTests(unittest.TestCase):
         good_done = {"flag": False}
 
         class FakeClient:
+            def apply(self, operation, payload):
+                assert operation == "worker_failure"
+
             def progress(self, project_id):
                 # check-good の2回目読み取り時に進捗が進んだ状態を模擬する。
                 rows = [
@@ -281,6 +284,21 @@ class ReviewRegressionTests(unittest.TestCase):
             "options": [{"id": key, "label": key, "summary": key} for key in ("A", "B")],
             "default_behavior": "wait", "impact": "display"
         }, "impl-a")
+
+    def test_failure_event_only_records_safe_stage_and_kind(self):
+        self.fixture.scope()
+        self.cfg["workers"][0]["implementer"]["argv"] = [
+            self.python, "-c", "import sys; print('private-test REJECTED', file=sys.stderr); "
+            "print('RELAY_FAILURE evidence TypeError', file=sys.stderr); sys.exit(1)",
+        ]
+        cycle = self.service.run_cycle(max_tasks=1)
+        self.assertEqual(cycle["errors"], 1)
+        event = self.client.request("GET", "/v1/events?after=0")["events"][-1]
+        self.assertEqual(event["operation"], "worker_failure")
+        self.assertEqual(event["data"]["stage"], "evidence")
+        self.assertEqual(event["data"]["error_kind"], "TypeError")
+        self.assertNotIn("private-test", json.dumps([event, cycle]))
+        self.assertIsNone(self.fixture.row()["self_report"]["report_id"])
 
     def test_old_queue_does_not_block_revision_or_new_report(self):
         f = self.fixture

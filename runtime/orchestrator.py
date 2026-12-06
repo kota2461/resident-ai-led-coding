@@ -26,6 +26,7 @@ import uuid
 from urllib.parse import urlencode
 
 from checklist import Client, ClientError
+from ledger import FAILURE_KINDS, FAILURE_STAGES
 from execution_contract import RunContractError, identifier
 from relay import atomic_write
 
@@ -758,6 +759,21 @@ class Orchestrator:
                     action_record["error"] = exec_result["error"]
                 elif not progressed:
                     action_record["error"] = "Worker exited 0 without recording a ledger update"
+                stage = "adapter"
+                kind = "TimeoutError" if exec_result["timed_out"] else "WorkerExit"
+                if exec_result["ok"]:
+                    kind = "NoProgress"
+                # Only enum values from an explicit adapter diagnostic are published.
+                for line in exec_result.get("stderr_tail", "").splitlines():
+                    parts = line.split()
+                    if (len(parts) == 3 and parts[0] == "RELAY_FAILURE"
+                            and parts[1] in FAILURE_STAGES and parts[2] in FAILURE_KINDS):
+                        stage, kind = parts[1:]
+                diagnostic = {k: packet[k] for k in ("project_id", "check_id", "check_revision",
+                                                      "attempt_id", "owner_generation", "role", "principal_id")}
+                diagnostic.update(stage=stage, error_kind=kind)
+                self.client.apply("worker_failure", dict(diagnostic, request_id="failure-" + uuid.uuid4().hex))
+                action_record.update(stage=stage, error_kind=kind)
                 report["errors"] += 1
             else:
                 if self.config["mode"] == "time_slice":

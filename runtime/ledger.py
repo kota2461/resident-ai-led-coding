@@ -200,6 +200,11 @@ def _definition(value):
     return result
 
 
+FAILURE_STAGES = {"adapter", "ollama", "evidence", "submit", "inspect", "gpt", "verify"}
+FAILURE_KINDS = {"TypeError", "ValueError", "KeyError", "ClientError", "OSError",
+                 "TimeoutError", "InvalidResponse", "CommandFailed", "WorkerExit", "NoProgress"}
+
+
 def _normalize(operation, payload):
     common = {"request_id"}
     definitions = {
@@ -208,6 +213,8 @@ def _normalize(operation, payload):
         "scope": ({"project_id", "scope_revision", "reason", "checks"}, set()),
         "assign": ({"project_id", "check_id", "role", "principal_id", "task_id",
                     "operation_id", "attempt_id"}, set()),
+        "worker_failure": ({"project_id", "check_id", "check_revision", "owner_generation",
+                            "attempt_id", "role", "principal_id", "stage", "error_kind"}, set()),
         "start": ({"project_id", "check_id", "check_revision", "owner_generation", "attempt_id"}, set()),
         "evidence": ({"project_id", "check_id", "check_revision", "owner_generation", "attempt_id",
                       "evidence_id", "kind", "name", "content_base64"}, set()),
@@ -272,6 +279,10 @@ def _normalize(operation, payload):
             raise LedgerError(f"checks must be a list of at most {MAX_CHECKS} items")
         result["checks"] = sorted((_definition(item) for item in result["checks"]), key=lambda item: item["check_id"])
         _validate_graph(result["checks"])
+    elif operation == "worker_failure":
+        result["role"] = _enum(result["role"], {"implementer", "verifier"}, "role")
+        result["stage"] = _enum(result["stage"], FAILURE_STAGES, "stage")
+        result["error_kind"] = _enum(result["error_kind"], FAILURE_KINDS, "error_kind")
     elif operation == "assign":
         result["role"] = _enum(result["role"], {"implementer", "verifier"}, "role")
     elif operation == "evidence":
@@ -914,6 +925,17 @@ class Ledger:
             authors.update(version["definition"]["contributors"])
         authors.update(item["principal_id"] for item in self._records(db, project, check_id, "assignment") if item["role"] == "implementer")
         return authors
+
+    def _op_worker_failure(self, db, actor, data):
+        self._require_role(actor, {"admin", "coordinator"})
+        self._version(db, data["project_id"], data["check_id"], data["check_revision"])
+        assignments = self._records(db, data["project_id"], data["check_id"], "assignment")
+        fields = ("attempt_id", "owner_generation", "principal_id", "role")
+        if not any(all(item[k] == data[k] for k in fields)
+                   and item["assigned_revision"] <= data["check_revision"] for item in assignments):
+            raise LedgerError("Diagnostic does not match a recorded assignment", 409)
+        # apply() persists this response as an immutable event in the check history.
+        return {k: v for k, v in data.items() if k != "request_id"}
 
     def _op_assign(self, db, actor, data):
         self._require_role(actor, {"admin", "coordinator"})
@@ -1969,7 +1991,7 @@ class Ledger:
                          "scope_revision", "status", "result", "claim", "accepted_current", "changed", "active_check_count",
                          "resolved", "sha256", "size", "size_bytes", "record_sequence", "run_id", "claim_id",
                          "runner_principal_id", "command_id", "command_revision", "manifest_sha256", "outcome", "exit_code", "state",
-                         "question_id", "mode", "title", "selected_option", "decided_by"}
+                         "question_id", "mode", "title", "selected_option", "decided_by", "stage", "error_kind"}
         event["data"] = {key: value for key, value in source.items() if key in scalar_fields and
                          (value is None or type(value) in (str, int, bool, float))}
         for key in ("affected_checks", "invalidated_dependents", "reasons"):

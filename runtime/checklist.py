@@ -39,7 +39,7 @@ RESPONSE_LIMIT = 24 * 1024 * 1024
 EVIDENCE_LIMIT = 1024 * 1024
 OPERATIONS = {
     "principal", "principal_revoke", "scope", "assign", "start", "evidence", "submit", "inspect",
-    "verify", "revise", "block",
+    "verify", "revise", "block", "worker_failure",
     "command_register", "run_request", "run_claim", "run_finish", "run_inspect",
     "question_open", "question_answer",
 }

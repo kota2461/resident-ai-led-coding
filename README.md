@@ -6,6 +6,21 @@
 
 [v0.7.1 修正レポートと検証結果](REPORT-v0.7.1.md)
 
+## WSLでOllamaとGPTの差し戻しを試す
+
+WSLで起動したOllamaに `qwen3:4b` を用意し、WindowsのCodex CLIでログインしてから、リポジトリのルートで実行します。`--gpt-work-dir` にはWindows側からも読み書きできる既存のフォルダーを指定してください。台帳はWSLホームの新規ディレクトリに保存します。
+
+```sh
+WINDOWS_USER=$(cmd.exe /c echo %USERNAME% | tr -d '\r')
+mkdir -p "/mnt/c/Users/$WINDOWS_USER/relay-gpt-work"
+python3 runtime/live_model_demo.py --out "$HOME/relay-live-$(date +%s)" \
+  --gpt-model gpt-6.2-sol --gpt-work-dir "/mnt/c/Users/$WINDOWS_USER/relay-gpt-work"
+```
+
+試験はWSLからOllamaのモデル一覧を確認し、4回の担当起動を自動で進めます。初回だけ提出直前に在庫合計を12に置き換えます。GPTは各回で台帳の実物を取得し、別セッションで判定します。差し戻し所見は次のOllama担当に渡します。各段階の件数、両提出物のSHA-256、判定理由と照合記録IDは出力先の `report.json` にまとまります。未達の場合は終了コード1です。
+
+アダプターが標準エラーに `RELAY_FAILURE evidence TypeError` のような既定の段階・例外種別を出すと、進行役が対象チェックの履歴に `worker_failure` として記録します。自由記述の標準エラーやプロンプトは診断イベントに保存しません。
+
 ## 試してみる
 
 Python 3.10 以上と `json_extract` が使える SQLite が必要です。自動配送のデモは Linux または Windows の WSL で実行します。Python の標準ライブラリだけで動作し、デモにモデル API キーは不要です。
