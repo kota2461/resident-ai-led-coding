@@ -811,8 +811,10 @@ class LedgerTests(unittest.TestCase):
         self.verify(self.ready("check-a"))
         self.assertEqual(self.row("check-a")["display_status"], "verified")
         self.assertIn("user_question_provisional", self.row("check-a")["tags"])
-        # ただし未回答質問が残る間は全体完了にならない。
-        self.assertFalse(self.snapshot()["summary"]["complete"])
+        # ただし未回答質問が残る間は全体完了にも個別エンティティ完了にもならない。
+        snap_before = self.snapshot()
+        self.assertFalse(snap_before["summary"]["complete"])
+        self.assertFalse(snap_before["entities"][0]["summary"]["complete"])
         # superseded 時に selected_option を付けるのは 400。
         self.reject("question_answer", {"project_id": "demo", "question_id": "q-copy", "status": "superseded",
                                         "selected_option": "a", "answer": "不要化"}, "coord", (400,))
@@ -821,7 +823,57 @@ class LedgerTests(unittest.TestCase):
         # 二重回答は 409。
         self.reject("question_answer", {"project_id": "demo", "question_id": "q-copy", "status": "answered",
                                         "selected_option": "b", "answer": "上書き不可"}, "coord", (409,))
-        self.assertTrue(self.snapshot()["summary"]["complete"])
+        snap_after = self.snapshot()
+        self.assertTrue(snap_after["summary"]["complete"])
+        self.assertTrue(snap_after["entities"][0]["summary"]["complete"])
+
+    def test_user_question_error_boundaries_limits_idempotency_and_removed_check(self):
+        # 質問キューのエラー境界（権限・冪等性・プロジェクト全体質問・スコープ除外後の不要化・未回答上限）を検証する。
+        import ledger as ledger_mod
+        self.scope([self.definition("check-a"), self.definition("check-b")])
+        runner_token = "test-only-runner-q-" + "r" * 40
+        self.op("principal", {"principal_id": "runner-q", "role": "runner", "projects": ["demo"], "token": runner_token})
+        self.tokens["runner-q"] = runner_token
+        base_q = {
+            "project_id": "demo", "question_id": "q-proj", "mode": "blocking",
+            "title": "全体方針確認", "question": "ログ保持期間は何日にしますか？",
+            "options": [
+                {"id": "a", "label": "30日", "summary": "標準"},
+                {"id": "b", "label": "90日", "summary": "長期監査向け"},
+            ],
+            "default_behavior": "関連設定のみ保留", "impact": "プロジェクト全体の設定",
+        }
+        # runner は起票不可、重複 option id や空 options は 400、存在しない check_id は 404。
+        self.reject("question_open", base_q, "runner-q", (403,))
+        self.reject("question_open", dict(base_q, options=[]), "coord", (400,))
+        self.reject("question_open", dict(base_q, options=[base_q["options"][0], base_q["options"][0]]), "coord", (400,))
+        self.reject("question_open", dict(base_q, check_id="no-such-check"), "coord", (404,))
+        # プロジェクト全体質問（check_id 省略）の起票と同一 request_id 冪等再送。
+        first = self.op("question_open", base_q, "coord", request_id="q-open-idempotent")
+        self.assertEqual(first["check_id"], "")
+        self.assertEqual(self.op("question_open", base_q, "coord", request_id="q-open-idempotent"), first)
+        # runner は回答不可、存在しない question_id 回答は 404、存在しない選択肢選択は 400。
+        self.reject("question_answer", {"project_id": "demo", "question_id": "q-proj", "status": "answered", "answer": "x"}, "runner-q", (403,))
+        self.reject("question_answer", {"project_id": "demo", "question_id": "q-missing", "status": "answered", "answer": "x"}, "coord", (404,))
+        self.reject("question_answer", {"project_id": "demo", "question_id": "q-proj", "status": "answered", "selected_option": "z", "answer": "x"}, "coord", (400,))
+        # 未回答上限（MAX_OPEN_QUESTIONS）超過時は 409 で拒否される。
+        original_limit = ledger_mod.MAX_OPEN_QUESTIONS
+        try:
+            ledger_mod.MAX_OPEN_QUESTIONS = 1
+            self.reject("question_open", dict(base_q, question_id="q-over-limit"), "coord", (409,))
+        finally:
+            ledger_mod.MAX_OPEN_QUESTIONS = original_limit
+        # 回答の冪等再送。
+        ans_payload = {"project_id": "demo", "question_id": "q-proj", "status": "answered", "selected_option": "a", "answer": "30日で確定"}
+        ans = self.op("question_answer", ans_payload, "coord", request_id="q-ans-idempotent")
+        self.assertEqual(self.op("question_answer", ans_payload, "coord", request_id="q-ans-idempotent"), ans)
+        # チェック紐付け質問を起票後、そのチェックをスコープから外しても superseded で綺麗に閉じられる。
+        self.op("question_open", dict(base_q, question_id="q-removed", check_id="check-b"), "impl-a")
+        self.scope([self.definition("check-a")], revision="scope-v2")
+        superseded = self.op("question_answer", {"project_id": "demo", "question_id": "q-removed",
+                                                 "status": "superseded", "answer": "check-b 除外により不要化"}, "coord")
+        self.assertEqual(superseded["status"], "superseded")
+        self.assertEqual(self.ledger.questions(self.tokens["viewer"], "demo")["summary"]["open"], 0)
 
 
 if __name__ == "__main__":

@@ -300,6 +300,22 @@ class ChecklistTests(unittest.TestCase):
             closed_md = (out_closed / "questions.md").read_text(encoding="utf-8")
             self.assertIn("現在、ユーザー回答待ちの質問はありません。", closed_md)
             self.assertIn("トースト通知を採用", closed_md)
+            # HTTP 認証・認可・クエリ検査および CLI 空文字引数・不正 --option 形式のエラー境界を検証する。
+            self.assertEqual(self.request(port, "GET", "/v1/questions?project_id=demo", who=None)[0], 401)
+            self.assertEqual(self.request(port, "GET", "/v1/questions?project_id=other", who="viewer")[0], 403)
+            for bad_route in ("/v1/questions", "/v1/questions?project_id=demo&unknown=1",
+                              "/v1/questions?project_id=demo&project_id=demo"):
+                self.assertEqual(self.request(port, "GET", bad_route, who="viewer")[0], 400)
+            self.client(
+                port, "impl", "question-open", "--project", "demo", "--id", "q-bad-opt",
+                "--mode", "blocking", "--title", "bad", "--question", "q",
+                "--option", "broken-format", "--default-behavior", "hold", "--impact", "none", ok=False,
+            )
+            self.client(
+                port, "impl", "question-open", "--project", "demo", "--id", "q-empty-check",
+                "--check", "", "--mode", "blocking", "--title", "bad", "--question", "q",
+                "--option", "a:label:sum", "--default-behavior", "hold", "--impact", "none", ok=False,
+            )
 
 
 class ChecklistPollingTests(unittest.TestCase):

@@ -33,7 +33,7 @@ from ledger import Ledger, LedgerError
 from relay import Board, RelayError, atomic_write, decode_json, encode_json, slug, utc_now
 
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 REQUEST_LIMIT = 2 * 1024 * 1024
 RESPONSE_LIMIT = 24 * 1024 * 1024
 EVIDENCE_LIMIT = 1024 * 1024
@@ -459,7 +459,7 @@ def questions_markdown(questions_snapshot):
         for item in open_items:
             rec = item.get("recommended_option")
             opts = " / ".join(
-                (f"{o['id']}(推奨): {o['label']}" if o["id"] == rec else f"{o['id']}: {o['label']}")
+                (f"{o.get('id')}(推奨): {o.get('label')}" if o.get("id") == rec else f"{o.get('id')}: {o.get('label')}")
                 for o in item.get("options", [])
             )
             mode_label = "blocking（保留）" if item.get("mode") == "blocking" else "provisional（先行）"
@@ -481,8 +481,8 @@ def questions_markdown(questions_snapshot):
                 "- 選択肢:",
             ])
             for opt in item.get("options", []):
-                mark = "（推奨）" if opt["id"] == rec else ""
-                lines.append(f"  - **{md(opt['id'])}{mark} — {md(opt['label'])}**: {md(opt['summary'])}")
+                mark = "（推奨）" if opt.get("id") == rec else ""
+                lines.append(f"  - **{md(opt.get('id'))}{mark} — {md(opt.get('label'))}**: {md(opt.get('summary'))}")
             lines.append("")
     lines.extend(["## 回答済み・履歴（answered / superseded）", ""])
     resolved_items = questions_snapshot.get("resolved_questions", [])
@@ -814,11 +814,11 @@ def run(args):
             "title": args.title, "question": args.question, "options": options,
             "default_behavior": args.default_behavior, "impact": args.impact,
         }
-        if args.check:
+        if args.check is not None:
             payload["check_id"] = args.check
-        if args.context:
+        if args.context is not None:
             payload["context"] = args.context
-        if args.recommended:
+        if args.recommended is not None:
             payload["recommended_option"] = args.recommended
         return client.apply("question_open", payload)
     if args.command == "question-answer":
@@ -827,11 +827,11 @@ def run(args):
             "project_id": args.project, "question_id": args.id,
             "status": args.status, "answer": args.answer,
         }
-        if args.select:
+        if args.select is not None:
             payload["selected_option"] = args.select
-        if args.decided_by:
+        if args.decided_by is not None:
             payload["decided_by"] = args.decided_by
-        if args.reference:
+        if args.reference is not None:
             payload["reference"] = args.reference
         return client.apply("question_answer", payload)
     if args.command == "history":

@@ -17,6 +17,7 @@ v0.4.0 をベースライン（タグ `v0.4.0`・アーカイブブランチ `ar
 | `v0.5.1` | 整備 | タグ `v0.5.1` | 91 / 91 合格 + デモ通し合格 | GitHub Actions CI 追加、契約書・ドキュメント整合化、本レポート作成 |
 | `v0.5.2` | 案A（ルール） | タグ `v0.5.2` | 91 / 91 合格 | 非停止のユーザー質問リスト運用ルール（CR26）とテンプレート整備 |
 | `v0.6.0` | 案B（機能） | タグ `v0.6.0` | 94 / 94 合格 + デモ通し合格 | 台帳へのユーザー質問キュー正本管理（`question_open` / `question_answer`）と `questions.md` 自動生成 |
+| `v0.6.1` | 監査修正 | タグ `v0.6.1` | 95 / 95 合格 | 質問キューのエラー境界強化（エンティティ別完了判定、`MAX_OPEN_QUESTIONS=200`、行サイズ予算保護、CLI 空文字検証） |
 
 ---
 
@@ -110,10 +111,22 @@ API 互換性および既存 SQLite スキーマ（`user_version=3`）を完全�
 
 ---
 
+### v0.6.1（監査修正）：新規実装のエラー境界・防御強化
+
+`v0.6.0` の差分監査で検出したエッジケースを修正し、エラー系テストを拡充しました。
+
+1. **エンティティ別 `complete` 判定の一貫性**: `_summary()` に `row.get("open_questions")` 検査を追加し、`provisional` 質問が残るエンティティが `complete: true` にならないよう修正。
+2. **進捗行のサイズ予算保護**: `_compact_progress_row()` の短縮対象に `title` / `default_behavior` およびフォールバック対象に `open_questions` を追加。
+3. **AI 暴走起票ガード**: 1プロジェクトの未回答質問上限 `MAX_OPEN_QUESTIONS = 200` を追加（超過時は 409）。
+4. **CLI 空文字引数検証 & 防御的レンダリング**: `question-open` / `question-answer` の任意引数判定を `is not None` へ厳格化し、`questions_markdown()` を防御的アクセスへ改善。
+5. **追加テスト**: `test_user_question_error_boundaries_limits_idempotency_and_removed_check`（`runtime/test_ledger.py`）および `GET /v1/questions` の認証・認可・クエリ・CLI 空文字異常系（`runtime/test_checklist.py`）。
+
+---
+
 ## 3. 最終検証結果
 
 * **ユニットテスト**: `python3 -m unittest discover -s runtime -p "test_*.py" -v`
-  * **94 / 94 合格**（所要時間: 42.430秒 / エラー・スキップ 0 件）
+  * **95 / 95 合格**（所要時間: 44.008秒 / エラー・スキップ 0 件）
 * **自動配送デモ**: `python3 runtime/execution_demo.py --dispatch`
   * 検査失敗（`changes_requested`, 0/1）→ 修正後実行成功（`review_pending`, 0/1）→ ログ未取得合格の拒否確認 → 独立確認（`verified`, 1/1）→ 契約版更新による失効（`stale`, 0/1）→ dispatcher 再起動後の再配送 0 件、すべて正常確認。
 

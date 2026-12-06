@@ -42,6 +42,7 @@ METHODS = {"artifact_inspection", "independent_rerun"}
 QUESTION_MODES = {"blocking", "provisional"}
 QUESTION_RESOLUTIONS = {"answered", "superseded"}
 MAX_QUESTION_OPTIONS = 8
+MAX_OPEN_QUESTIONS = 200
 RUN_OUTCOMES = {"passed", "failed", "timed_out", "output_limit", "start_failed",
                 "input_changed", "runner_error", "indeterminate"}
 MAX_RUN_LOG = 262144
@@ -1423,6 +1424,9 @@ class Ledger:
             entity_id = check["definition"]["entity_id"]
         if self._optional_record(db, data["project_id"], "question_open", data["question_id"]) is not None:
             raise LedgerError("Question with this question_id already exists", 409)
+        open_count = self._questions_projection(db, data["project_id"])["summary"]["open"]
+        if open_count >= MAX_OPEN_QUESTIONS:
+            raise LedgerError(f"Project already has {MAX_OPEN_QUESTIONS} open questions; resolve existing ones first", 409)
         record = {
             "project_id": data["project_id"], "question_id": data["question_id"],
             "check_id": check_id, "entity_id": entity_id,
@@ -1668,7 +1672,8 @@ class Ledger:
         denominator = required_total - not_applicable
         counts = Counter(row["display_status"] for row in selected)
         complete = bool(denominator > 0 and verified == denominator and
-                        not any(row["blockers"] or row["dependency_blockers"] for row in selected))
+                        not any(row["blockers"] or row["dependency_blockers"] or row.get("open_questions")
+                                for row in selected))
         return {"required_total": required_total, "verified": verified, "not_applicable": not_applicable,
                 "denominator": denominator, "percent": round(100.0 * verified / denominator, 2) if denominator else None,
                 "complete": complete, "status_counts": {status: counts.get(status, 0) for status in DISPLAY_STATUSES},
@@ -1694,7 +1699,7 @@ class Ledger:
                            "requirement_id", "criterion_id", "criterion_revision", "expected_result",
                            "required", "baseline", "dependencies", "contributors", "method"}
         text_keys = {"summary", "findings", "observed_result", "reason", "next_action",
-                     "expected_result", "not_applicable_reason"}
+                     "expected_result", "not_applicable_reason", "title", "default_behavior"}
         original = json.loads(_json(source))
         history_ref = f"/v1/history?project_id={source['project_id']}&check_id={source['check_id']}"
 
@@ -1771,6 +1776,7 @@ class Ledger:
             # Samples are optional; all original dependency IDs are still in
             # the definition, and counts/history retain the routing details.
             for container, key, path in ((row, "dependency_blockers", "dependency_blockers"),
+                                         (row, "open_questions", "open_questions"),
                                          (row["self_report"], "invalidated_dependents", "self_report.invalidated_dependents"),
                                          (row["self_report"], "check_revisions", "self_report.check_revisions")):
                 if container.get(key):
