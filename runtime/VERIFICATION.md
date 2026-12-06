@@ -1,22 +1,24 @@
-# 検証記録（ランタイム v0.5.1）
+# 検証記録（ランタイム v0.6.0）
 
-2026年12月5日・日本時間。WSL 2（Linux）、Python 3.12.3、SQLite 3.45.1 を使用。
+2026年12月6日・日本時間。WSL 2（Linux）、Python 3.12.3、SQLite 3.45.1 を使用。
 
 ## 全件テスト
 
 リポジトリのルートで `python3 -m unittest discover -s runtime -p "test_*.py" -v` を実行しました。
-**91件すべて合格**、実行時間は36.067秒です（v0.4.0 の80件から11件の回帰・機能テストを追加）。
+**94件すべて合格**、実行時間は42.430秒です（v0.4.0 の80件から14件の回帰・機能テストを追加）。
 
 | バージョン | 追加テスト数 | 主な検証対象 |
 | --- | ---: | --- |
 | v0.4.0（基準） | 80 | 既存の台帳・HTTP/CLI・連絡帳・runner・dispatcher・配送キュー |
 | v0.4.1 | +6 | `requests` キャッシュの Base64 非複製と再送復元、`watch` 書き出し失敗時の継続と `notify` カーソル引き継ぎ、`serve` の `SIGTERM` 停止、壁時計巻き戻りクランプ、権限変更済み作業ディレクトリの後始末保護 |
 | v0.5.0 | +5 | 差分スコープ改訂（無関係な `verified` の維持と N/A・変更項目・依存先の失効）、`principal_revoke` による認証・割当・HTTP 拒否、`dispatch_supersede` による未 claim 失効行の自動掃除と移行、検査失敗時 `next_action` 文言 |
+| v0.5.2（案A） | ±0 | ユーザー質問リストのルール・テンプレート追加（JSON テンプレート構文検証＋既存全91件の回帰合格） |
+| v0.6.0（案B） | +3 | `blocking` 質問で対象チェックのみ保留しつつ他チェックを並列完了、`provisional` 質問の先行と全体完了抑止、ワーカーの自己回答拒否、CLI 経由の質問ライフサイクルと `questions.md`/`questions.json` 自動生成・HTML エスケープ |
 
 ## 自動配送デモの通し検証
 
 ```bash
-python3 runtime/execution_demo.py --dispatch --out /tmp/dispatch-demo-v051-verify
+python3 runtime/execution_demo.py --dispatch --out /tmp/dispatch-demo-v060-verify
 ```
 
 実際の loopback HTTP サービス・SQLite・常駐 dispatcher を起動し、以下の結果を確認しました。

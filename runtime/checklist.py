@@ -33,7 +33,7 @@ from ledger import Ledger, LedgerError
 from relay import Board, RelayError, atomic_write, decode_json, encode_json, slug, utc_now
 
 
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 REQUEST_LIMIT = 2 * 1024 * 1024
 RESPONSE_LIMIT = 24 * 1024 * 1024
 EVIDENCE_LIMIT = 1024 * 1024
@@ -41,6 +41,7 @@ OPERATIONS = {
     "principal", "principal_revoke", "scope", "assign", "start", "evidence", "submit", "inspect",
     "verify", "revise", "block",
     "command_register", "run_request", "run_claim", "run_finish", "run_inspect",
+    "question_open", "question_answer",
 }
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}\Z", re.ASCII)
 STATUS_JA = {
@@ -148,6 +149,9 @@ class Client:
     def progress(self, project):
         return self.request("GET", "/v1/progress?" + urlencode({"project_id": project}))
 
+    def questions(self, project):
+        return self.request("GET", "/v1/questions?" + urlencode({"project_id": project}))
+
 
 def make_server(data_dir, port):
     if type(port) is not int or not 0 <= port <= 65535:
@@ -240,6 +244,9 @@ def make_server(data_dir, port):
             if self.command == "GET" and parsed.path == "/v1/progress":
                 query = self.query(parsed.query, {"project_id"}, {"project_id"})
                 return ledger.snapshot(token, query["project_id"])
+            if self.command == "GET" and parsed.path == "/v1/questions":
+                query = self.query(parsed.query, {"project_id"}, {"project_id"})
+                return ledger.questions(token, query["project_id"])
             if self.command == "GET" and parsed.path == "/v1/runs":
                 query = self.query(parsed.query, {"project_id", "run_id"}, {"project_id", "run_id"})
                 return ledger.run(token, query["project_id"], query["run_id"])
@@ -315,6 +322,14 @@ def markdown(snapshot):
         freshness = "接続失敗・更新未取得（以下は最後に取得できた内容）"
     elif state in {"live", "current"}:
         freshness = "この取得時点の台帳"
+    q_summary = snapshot.get("questions_summary") or {}
+    q_line = (
+        [f"ユーザー回答待ち: {q_summary.get('open', 0)}件"
+         f"（進行停止 blocking: {q_summary.get('blocking_open', 0)}件 / "
+         f"推奨案先行 provisional: {q_summary.get('provisional_open', 0)}件）"
+         " — 詳細は questions.md を参照してください。", ""]
+        if q_summary.get("open", 0) > 0 else []
+    )
     lines = [
         "# 常駐AI主導コーディング 進捗チェックリスト", "",
         *( ["**デモ用の架空データです。実際のプロジェクトの進捗ではありません。**", ""]
@@ -331,7 +346,7 @@ def markdown(snapshot):
         f"**二次確認済み {summary.get('verified', 0)} / {summary.get('denominator', 0)} — {rate}**", "",
         f"適用外確認済み: {summary.get('not_applicable', 0)} / 必須項目: {summary.get('required_total', 0)}。"
         + (" 全体の必要条件を確認済みです。" if summary.get("complete") else " 全体完了には達していません。"),
-        "", "状態別内訳: " + md(summary.get("status_counts", {})), "",
+        "", *q_line, "状態別内訳: " + md(summary.get("status_counts", {})), "",
         "## ID・工程別", "",
         "| 対象ID・名称 | 確認項目 / 工程 | 必須 | 一次申告 | 二次判定 | 現行状態 | 理由・次の対応 |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -409,19 +424,111 @@ def _export_lock(directory):
             lock_path.unlink(missing_ok=True)
 
 
-def export_snapshot(snapshot, out, state="snapshot"):
+def questions_markdown(questions_snapshot):
+    """台帳正本の質問キューから閲覧用 questions.md を生成する。"""
+    summary = questions_snapshot.get("summary", {})
+    state = questions_snapshot.get("sync_state")
+    freshness = "取得済みスナップショット・以後の更新未取得"
+    if state == "offline":
+        freshness = "接続失敗・更新未取得（以下は最後に取得できた内容）"
+    elif state in {"live", "current"}:
+        freshness = "この取得時点の台帳"
+    lines = [
+        "# 常駐AI主導コーディング ユーザー質問リスト（判断待ち一覧）", "",
+        f"- プロジェクト: {md(questions_snapshot.get('project_id'))}",
+        f"- スコープ版: {md(questions_snapshot.get('scope_revision'))}",
+        f"- スナップショット: {md(questions_snapshot.get('snapshot_id'))}",
+        f"- 取得時点: {md(questions_snapshot.get('as_of'))}",
+        f"- 正本最終更新: {md(questions_snapshot.get('source_last_updated_at'))}",
+        f"- 接続状態: {freshness}", "",
+        "このファイルは台帳から生成した閲覧用一覧です。回答は管理者・進行役が `question_answer` API / CLI で登録します。", "",
+        "## サマリー", "",
+        f"- 未回答（open）: **{summary.get('open', 0)}件**"
+        f"（進行停止 blocking: {summary.get('blocking_open', 0)}件 / 推奨案先行 provisional: {summary.get('provisional_open', 0)}件）",
+        f"- 回答済み（answered）: {summary.get('answered', 0)}件 / 不要化（superseded）: {summary.get('superseded', 0)}件", "",
+        "## 未回答の質問（open）", "",
+    ]
+    open_items = questions_snapshot.get("open_questions", [])
+    if not open_items:
+        lines.extend(["現在、ユーザー回答待ちの質問はありません。", ""])
+    else:
+        lines.extend([
+            "| 質問ID | 対象チェック | 区分 | 影響範囲 | 質問要点 | 選択肢・推奨案 | 未回答時の扱い |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ])
+        for item in open_items:
+            rec = item.get("recommended_option")
+            opts = " / ".join(
+                (f"{o['id']}(推奨): {o['label']}" if o["id"] == rec else f"{o['id']}: {o['label']}")
+                for o in item.get("options", [])
+            )
+            mode_label = "blocking（保留）" if item.get("mode") == "blocking" else "provisional（先行）"
+            target = item.get("check_id") or "プロジェクト全体"
+            cols = [item.get("question_id"), target, mode_label, item.get("impact"),
+                    item.get("title"), opts, item.get("default_behavior")]
+            lines.append("| " + " | ".join(md(c) for c in cols) + " |")
+        lines.extend(["", "### 未回答の詳細", ""])
+        for item in open_items:
+            rec = item.get("recommended_option")
+            lines.extend([
+                f"#### {md(item.get('question_id'))}: {md(item.get('title'))}", "",
+                f"- 区分: {md(item.get('mode'))} / 対象チェック: {md(item.get('check_id') or 'プロジェクト全体')}",
+                f"- 影響範囲: {md(item.get('impact'))}",
+                f"- 質問: {md(item.get('question'))}",
+                *( [f"- 背景・制約: {md(item.get('context'))}"] if item.get("context") else [] ),
+                f"- 未回答時の扱い: {md(item.get('default_behavior'))}",
+                f"- 起票者・時刻: {md(item.get('asked_by'))} / {md(item.get('created_at'))}",
+                "- 選択肢:",
+            ])
+            for opt in item.get("options", []):
+                mark = "（推奨）" if opt["id"] == rec else ""
+                lines.append(f"  - **{md(opt['id'])}{mark} — {md(opt['label'])}**: {md(opt['summary'])}")
+            lines.append("")
+    lines.extend(["## 回答済み・履歴（answered / superseded）", ""])
+    resolved_items = questions_snapshot.get("resolved_questions", [])
+    if not resolved_items:
+        lines.extend(["回答済みの履歴はまだありません。", ""])
+    else:
+        lines.extend([
+            "| 質問ID | 対象チェック | 状態 | 採用案 | 決定内容 | 決定者・日時 |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ])
+        for item in resolved_items:
+            res = item.get("resolution") or {}
+            cols = [item.get("question_id"), item.get("check_id") or "プロジェクト全体",
+                    res.get("status"), res.get("selected_option") or "—", res.get("answer"),
+                    f"{res.get('decided_by') or '—'} / {res.get('created_at') or '—'}"]
+            lines.append("| " + " | ".join(md(c) for c in cols) + " |")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def export_snapshot(snapshot, out, state="snapshot", questions_snapshot=None):
     value = deepcopy(snapshot)
     value["sync_state"] = state
     value["exported_at"] = utc_now()
+    q_value = None
+    if questions_snapshot is not None:
+        q_value = deepcopy(questions_snapshot)
+        q_value["sync_state"] = state
+        q_value["exported_at"] = value["exported_at"]
     directory = Path(out).expanduser().absolute()
     directory.mkdir(parents=True, exist_ok=True)
     json_path, md_path = directory / "progress.json", directory / "progress.md"
+    q_json_path, q_md_path = directory / "questions.json", directory / "questions.md"
     with _export_lock(directory):
         atomic_write(json_path, encode_json(value))
         atomic_write(md_path, markdown(value).encode("utf-8"))
-    return {"progress_json": str(json_path), "progress_md": str(md_path),
-            "snapshot_id": value.get("snapshot_id"), "as_of": value.get("as_of"),
-            "sync_state": state}
+        if q_value is not None:
+            atomic_write(q_json_path, encode_json(q_value))
+            atomic_write(q_md_path, questions_markdown(q_value).encode("utf-8"))
+    result = {"progress_json": str(json_path), "progress_md": str(md_path),
+              "snapshot_id": value.get("snapshot_id"), "as_of": value.get("as_of"),
+              "sync_state": state}
+    if q_value is not None:
+        result.update(questions_json=str(q_json_path), questions_md=str(q_md_path),
+                      open_questions=(q_value.get("summary") or {}).get("open", 0))
+    return result
 
 
 def notify(client, project, relay_data, recipients, after=0):
@@ -542,6 +649,31 @@ def parser():
     progress = commands.add_parser("progress", help="Read current registered-scope progress")
     progress.add_argument("--project", required=True)
     progress.add_argument("--markdown", action="store_true")
+    q_list = commands.add_parser("questions", help="Read current user question queue")
+    q_list.add_argument("--project", required=True)
+    q_list.add_argument("--markdown", action="store_true")
+    q_open = commands.add_parser("question-open", help="Register a user question without halting unrelated work")
+    q_open.add_argument("--project", required=True)
+    q_open.add_argument("--id", required=True)
+    q_open.add_argument("--mode", choices=["blocking", "provisional"], required=True)
+    q_open.add_argument("--title", required=True)
+    q_open.add_argument("--question", required=True)
+    q_open.add_argument("--option", action="append", required=True, help="Format: id:label:summary (repeatable)")
+    q_open.add_argument("--recommended")
+    q_open.add_argument("--default-behavior", required=True)
+    q_open.add_argument("--impact", required=True)
+    q_open.add_argument("--check")
+    q_open.add_argument("--context")
+    q_open.add_argument("--request-id")
+    q_answer = commands.add_parser("question-answer", help="Coordinator/Admin: record a user answer or supersede a question")
+    q_answer.add_argument("--project", required=True)
+    q_answer.add_argument("--id", required=True)
+    q_answer.add_argument("--status", choices=["answered", "superseded"], required=True)
+    q_answer.add_argument("--answer", required=True)
+    q_answer.add_argument("--select")
+    q_answer.add_argument("--decided-by")
+    q_answer.add_argument("--reference")
+    q_answer.add_argument("--request-id")
     history = commands.add_parser("history", help="Read append-only evidence and decision history")
     history.add_argument("--project", required=True)
     history.add_argument("--check", required=True)
@@ -663,12 +795,53 @@ def run(args):
             print(markdown(snapshot), end="")
             return None
         return snapshot
+    if args.command == "questions":
+        q_snapshot = client.questions(args.project)
+        if args.markdown:
+            print(questions_markdown(q_snapshot), end="")
+            return None
+        return q_snapshot
+    if args.command == "question-open":
+        options = []
+        for raw_opt in args.option:
+            parts = raw_opt.split(":", 2)
+            if len(parts) != 3 or not all(part.strip() for part in parts):
+                raise ClientError("--option must use 'id:label:summary' format")
+            options.append({"id": parts[0].strip(), "label": parts[1].strip(), "summary": parts[2].strip()})
+        payload = {
+            "request_id": args.request_id or fresh_id("question"),
+            "project_id": args.project, "question_id": args.id, "mode": args.mode,
+            "title": args.title, "question": args.question, "options": options,
+            "default_behavior": args.default_behavior, "impact": args.impact,
+        }
+        if args.check:
+            payload["check_id"] = args.check
+        if args.context:
+            payload["context"] = args.context
+        if args.recommended:
+            payload["recommended_option"] = args.recommended
+        return client.apply("question_open", payload)
+    if args.command == "question-answer":
+        payload = {
+            "request_id": args.request_id or fresh_id("answer"),
+            "project_id": args.project, "question_id": args.id,
+            "status": args.status, "answer": args.answer,
+        }
+        if args.select:
+            payload["selected_option"] = args.select
+        if args.decided_by:
+            payload["decided_by"] = args.decided_by
+        if args.reference:
+            payload["reference"] = args.reference
+        return client.apply("question_answer", payload)
     if args.command == "history":
         if args.after < 0:
             raise ClientError("after must be non-negative")
         return client.request("GET", "/v1/history?" + urlencode({"project_id": args.project, "check_id": args.check, "after": args.after}))
     if args.command == "export":
-        return export_snapshot(client.progress(args.project), args.out)
+        snap = client.progress(args.project)
+        q_snap = client.questions(args.project)
+        return export_snapshot(snap, args.out, questions_snapshot=q_snap if isinstance(q_snap, dict) else None)
     if args.command == "evidence-add":
         raw = read_limited(args.file, EVIDENCE_LIMIT)
         payload = assignment_payload(args)
@@ -766,7 +939,7 @@ def run(args):
     if args.command == "watch":
         if not 1 <= args.interval <= 3600 or args.cycles < 0:
             raise ClientError("interval must be 1-3600 seconds and cycles must be non-negative")
-        last_snapshot, cycle, notify_after = None, 0, 0
+        last_snapshot, last_questions, cycle, notify_after = None, None, 0, 0
         stopping = False
         sleeping = False
 
@@ -788,10 +961,15 @@ def run(args):
                 cycle += 1
                 try:
                     fetched = client.progress(args.project)
+                    fetched_q = client.questions(args.project)
+                    fetched_q = fetched_q if isinstance(fetched_q, dict) else None
                 except (ClientError, RelayError, OSError) as exc:
                     if last_snapshot is not None:
                         try:
-                            export_snapshot(last_snapshot, args.out, state="offline")
+                            if last_questions is not None:
+                                export_snapshot(last_snapshot, args.out, state="offline", questions_snapshot=last_questions)
+                            else:
+                                export_snapshot(last_snapshot, args.out, state="offline")
                         except (ClientError, RelayError, OSError) as export_exc:
                             print(json.dumps({"error": str(export_exc), "sync_state": "offline_export_failed",
                                               "last_good_as_of": last_snapshot.get("as_of")}, ensure_ascii=False),
@@ -801,8 +979,13 @@ def run(args):
                           file=sys.stderr, flush=True)
                 else:
                     last_snapshot = fetched
+                    if fetched_q is not None:
+                        last_questions = fetched_q
                     try:
-                        result = export_snapshot(last_snapshot, args.out)
+                        if fetched_q is not None:
+                            result = export_snapshot(last_snapshot, args.out, questions_snapshot=fetched_q)
+                        else:
+                            result = export_snapshot(last_snapshot, args.out)
                     except (ClientError, RelayError, OSError) as exc:
                         print(json.dumps({"error": str(exc), "sync_state": "export_failed",
                                           "last_good_as_of": last_snapshot.get("as_of")}, ensure_ascii=False),

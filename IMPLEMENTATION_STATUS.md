@@ -1,9 +1,9 @@
 # 常駐AI主導コーディング 実装状況
 
-更新日: 2026-12-05（日本時間）
+更新日: 2026-12-06（日本時間）
 
-設計基準: `shared-dev-context-v0.2`  
-ランタイム: `runtime-v0.5.1`
+設計基準: `shared-dev-context-v0.3`  
+ランタイム: `runtime-v0.6.0`
 
 ## 今回の実装範囲
 
@@ -16,7 +16,8 @@
 | 証拠の内容取込・固定・ハッシュ照合・キャッシュ非重複化 | 実装（v0.4.1で `requests` キャッシュの Base64 重複排除） | `evidence` / `inspect` |
 | 一次申告と独立した二次判定 | 別の入口・履歴・権限で実装 | `submit` / `verify` |
 | 古い試行、N/A、関連変更・依存先の失効・差分スコープ改訂 | 実装（v0.5.0で無関係な `verified` 項目を維持） | `revise` / `scope` / 進捗導出 |
-| 全対象IDの進捗、理由・根拠・次の対応 | JSON/Markdownで実装（検査失敗時の案内改善） | `progress` / `export` |
+| 全対象IDの進捗、理由・根拠・次の対応 | JSON/Markdownで実装（検査失敗時の案内改善・未回答質問件数表示） | `progress` / `export` |
+| 非停止のユーザー質問キュー・`questions.md` 自動生成 | v0.5.2（ルール・テンプレート）/ v0.6.0（台帳API・CLI・自動生成）で実装 | `question_open` / `question_answer` / `questions` / `export` |
 | 定期取得と連絡帳への参照配送 | 読取・配送の常駐処理を実装（`after` カーソル維持・`SIGTERM`・`flock` 対応） | `watch` / `notify` |
 | 登録コマンドの不変版・専用runner権限 | 実装 | `command_register` / `runner` role |
 | 固定成果物の検査実行、終了結果とstdout/stderr | Linux/WSLで実装（時刻巻き戻り・権限変更耐性） | `runtime/runner.py` / `run_claim` / `run_finish` |

@@ -741,6 +741,88 @@ class LedgerTests(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("DELETE FROM principal_revocations WHERE principal_id='impl-b'")
 
+    def test_user_question_blocking_pauses_only_target_check_while_other_checks_proceed(self):
+        # blocking 質問は対象チェックのみ保留し、無関係な他チェックは並列で verified まで進められることを検証する。
+        self.scope([self.definition("check-a"), self.definition("check-b")])
+        q_payload = {
+            "project_id": "demo", "question_id": "q-auth", "check_id": "check-a", "mode": "blocking",
+            "title": "認証切れ時の遷移仕様", "question": "トークン期限切れ時にエラー画面と再ログインのどちらを優先しますか？",
+            "context": "mock-a の認証フロー設計中に仕様未定義を検出",
+            "options": [
+                {"id": "a", "label": "エラー表示+再ログイン導線", "summary": "状態が明示的で実装も単純"},
+                {"id": "b", "label": "自動リフレッシュ", "summary": "UXは良いが追加APIが必要"},
+            ],
+            "recommended_option": "a",
+            "default_behavior": "check-a のみ保留し、check-b の実装と確認を継続する",
+            "impact": "check-a のみ保留（check-b は影響なし）",
+        }
+        # viewer は質問起票不可。
+        self.reject("question_open", q_payload, "viewer", (403,))
+        opened = self.op("question_open", q_payload, "impl-a")
+        self.assertEqual(opened["status"], "open")
+        self.assertEqual(self.row("check-a")["display_status"], "blocked")
+        self.assertIn("user_question_blocking", self.row("check-a")["tags"])
+        self.assertIn("q-auth", self.row("check-a")["next_action"])
+        # 無関係な check-b は質問待ちに影響されず verified まで完了できる。
+        self.verify(self.ready("check-b"))
+        self.assertEqual(self.row("check-b")["display_status"], "verified")
+        self.assertFalse(self.snapshot()["summary"]["complete"])
+        q_view = self.ledger.questions(self.tokens["viewer"], "demo")
+        self.assertEqual(q_view["summary"]["open"], 1)
+        self.assertEqual(q_view["summary"]["blocking_open"], 1)
+        # 実装担当・確認担当・閲覧者はユーザー回答を勝手に確定できない。
+        answer_payload = {"project_id": "demo", "question_id": "q-auth", "status": "answered",
+                          "selected_option": "a", "answer": "A案で進めてください", "decided_by": "user"}
+        for who in ("impl-a", "verify-a", "viewer"):
+            self.reject("question_answer", answer_payload, who, (403,))
+        # 進行役がユーザー回答を反映すると check-a のブロックが解除され、完了まで進められる。
+        resolved = self.op("question_answer", answer_payload, "coord")
+        self.assertEqual(resolved["status"], "answered")
+        self.assertNotEqual(self.row("check-a")["display_status"], "blocked")
+        self.verify(self.ready("check-a"))
+        self.assertTrue(self.snapshot()["summary"]["complete"])
+        q_after = self.ledger.questions(self.tokens["viewer"], "demo")
+        self.assertEqual(q_after["summary"]["open"], 0)
+        self.assertEqual(q_after["summary"]["answered"], 1)
+        history = self.ledger.history(self.tokens["viewer"], "demo", "check-a")
+        self.assertEqual(len(history["questions"]), 1)
+        self.assertEqual(len(history["question_resolutions"]), 1)
+
+    def test_user_question_provisional_allows_check_progress_but_holds_project_completion(self):
+        # provisional 質問はチェック自体は止めないが、回答されるまでプロジェクト全体完了にしないことを検証する。
+        self.scope([self.definition("check-a")])
+        q_payload = {
+            "project_id": "demo", "question_id": "q-copy", "check_id": "check-a", "mode": "provisional",
+            "title": "空一覧時の仮文言確認", "question": "空状態メッセージの文言はこの案で問題ないですか？",
+            "options": [
+                {"id": "a", "label": "項目がありません", "summary": "簡潔な表現"},
+                {"id": "b", "label": "まだデータがありません", "summary": "柔らかい表現"},
+            ],
+            "recommended_option": "a",
+            "default_behavior": "A案で仮実装し事後確認待ちとする",
+            "impact": "表示文言のみ（後で差し替え容易）",
+        }
+        # 存在しない recommended_option は 400 で拒否。
+        self.reject("question_open", dict(q_payload, recommended_option="z"), "impl-a", (400,))
+        self.op("question_open", q_payload, "impl-a")
+        # 二重起票は 409。
+        self.reject("question_open", q_payload, "impl-a", (409,))
+        # provisional のためチェック自体は verified まで進められる。
+        self.verify(self.ready("check-a"))
+        self.assertEqual(self.row("check-a")["display_status"], "verified")
+        self.assertIn("user_question_provisional", self.row("check-a")["tags"])
+        # ただし未回答質問が残る間は全体完了にならない。
+        self.assertFalse(self.snapshot()["summary"]["complete"])
+        # superseded 時に selected_option を付けるのは 400。
+        self.reject("question_answer", {"project_id": "demo", "question_id": "q-copy", "status": "superseded",
+                                        "selected_option": "a", "answer": "不要化"}, "coord", (400,))
+        self.op("question_answer", {"project_id": "demo", "question_id": "q-copy", "status": "answered",
+                                    "selected_option": "a", "answer": "A案で承認", "decided_by": "user"}, "coord")
+        # 二重回答は 409。
+        self.reject("question_answer", {"project_id": "demo", "question_id": "q-copy", "status": "answered",
+                                        "selected_option": "b", "answer": "上書き不可"}, "coord", (409,))
+        self.assertTrue(self.snapshot()["summary"]["complete"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

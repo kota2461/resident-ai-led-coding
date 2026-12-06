@@ -263,6 +263,44 @@ class ChecklistTests(unittest.TestCase):
             self.assertTrue(revoked["revoked"])
             self.assertEqual(self.request(port, "GET", "/v1/progress?project_id=demo", who="viewer")[0], 401)
 
+    def test_cli_question_lifecycle_and_export_generates_questions_markdown(self):
+        # CLI 経由の質問起票・一覧・export(questions.md/json 生成)・回答反映と Markdown エスケープを検証する。
+        with self.server() as port:
+            self.setup_project(port)
+            opened = self.client(
+                port, "impl", "question-open", "--project", "demo", "--id", "q-ui-1",
+                "--check", "check-a", "--mode", "blocking", "--title", "エラー表示形式 <script>",
+                "--question", "エラー時の表示形式を選んでください",
+                "--option", "a:トースト通知:画面右上に表示",
+                "--option", "b:モーダル:確認ボタン付きで表示",
+                "--recommended", "a", "--default-behavior", "check-a のみ保留",
+                "--impact", "check-a のみ影響",
+            )
+            self.assertEqual(opened["question_id"], "q-ui-1")
+            out_open = self.root / "export-open"
+            exported = self.client(port, "viewer", "export", "--project", "demo", "--out", str(out_open))
+            self.assertEqual(exported["open_questions"], 1)
+            progress_md = (out_open / "progress.md").read_text(encoding="utf-8")
+            questions_md = (out_open / "questions.md").read_text(encoding="utf-8")
+            questions_json = json.loads((out_open / "questions.json").read_text(encoding="utf-8"))
+            self.assertIn("ユーザー回答待ち: 1件", progress_md)
+            self.assertIn("q-ui-1", questions_md)
+            self.assertNotIn("<script>", questions_md)
+            self.assertIn("&lt;script&gt;", questions_md)
+            self.assertEqual(questions_json["summary"]["blocking_open"], 1)
+            answered = self.client(
+                port, "admin", "question-answer", "--project", "demo", "--id", "q-ui-1",
+                "--status", "answered", "--select", "a", "--answer", "トースト通知を採用",
+                "--decided-by", "user",
+            )
+            self.assertEqual(answered["status"], "answered")
+            out_closed = self.root / "export-closed"
+            exported_closed = self.client(port, "viewer", "export", "--project", "demo", "--out", str(out_closed))
+            self.assertEqual(exported_closed["open_questions"], 0)
+            closed_md = (out_closed / "questions.md").read_text(encoding="utf-8")
+            self.assertIn("現在、ユーザー回答待ちの質問はありません。", closed_md)
+            self.assertIn("トースト通知を採用", closed_md)
+
 
 class ChecklistPollingTests(unittest.TestCase):
     """Narrow client-side regressions; mock only transport and sleeping."""

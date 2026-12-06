@@ -1,20 +1,22 @@
-# 常駐AI主導コーディング 修正・改善レポート（v0.4.0 → v0.5.1）
+# 常駐AI主導コーディング 修正・改善レポート（v0.4.0 → v0.6.0）
 
-作成日: 2026-12-05（日本時間）  
+作成日: 2026-12-06（日本時間）  
 検証環境: WSL 2（Linux） / Python 3.12.3 / SQLite 3.45.1
 
 ---
 
 ## 1. バージョン構成サマリー
 
-v0.4.0 をベースライン（タグ `v0.4.0`）とし、変更の性質・後方互換性・影響範囲に応じて **3つのバージョン** に段階分割して修正・改善・検証を実施しました。
+v0.4.0 をベースライン（タグ `v0.4.0`・アーカイブブランチ `archive/v0.4.0`）とし、変更の性質・後方互換性・影響範囲に応じて **5つのバージョン** に段階分割して修正・改善・検証を実施しました。
 
 | バージョン | 種別 | コミット／タグ | テスト件数 | 主なテーマ |
 | --- | --- | --- | ---: | --- |
-| `v0.4.0` | 基準版 | タグ `v0.4.0` | 80 / 80 合格 | 元の公開版（自動配送・独立確認台帳） |
+| `v0.4.0` | 基準版 | タグ `v0.4.0` / `archive/v0.4.0` | 80 / 80 合格 | 元の公開版（自動配送・独立確認台帳） |
 | `v0.4.1` | パッチ | タグ `v0.4.1` | 86 / 86 合格 | DB 肥大化防止、常駐ループのクラッシュ修正、時刻・権限エッジケース耐性、グレースフル終了 |
 | `v0.5.0` | マイナー | タグ `v0.5.0` | 91 / 91 合格 | プリンシパル失効（`principal_revoke`）、差分スコープ改訂、配送キュー自動掃除、履歴クエリ最適化 |
 | `v0.5.1` | 整備 | タグ `v0.5.1` | 91 / 91 合格 + デモ通し合格 | GitHub Actions CI 追加、契約書・ドキュメント整合化、本レポート作成 |
+| `v0.5.2` | 案A（ルール） | タグ `v0.5.2` | 91 / 91 合格 | 非停止のユーザー質問リスト運用ルール（CR26）とテンプレート整備 |
+| `v0.6.0` | 案B（機能） | タグ `v0.6.0` | 94 / 94 合格 + デモ通し合格 | 台帳へのユーザー質問キュー正本管理（`question_open` / `question_answer`）と `questions.md` 自動生成 |
 
 ---
 
@@ -78,20 +80,50 @@ API 互換性および既存 SQLite スキーマ（`user_version=3`）を完全�
 
 ---
 
+### v0.5.2（案A）：非停止のユーザー質問リスト運用ルールとテンプレート整備
+
+開発中にユーザーへの問いが生じた際、プロジェクト全体を止めず影響箇所だけ保留（または許可範囲で推奨案先行）し、質問を溜めて区切りで一括確認する運用フローをルール化しました。
+
+1. **テンプレート追加**:
+   * `templates/USER_QUESTIONS.template.md`：未回答サマリー、まとめ聞き目安、1問10秒で判断できる一覧表（質問ID / 対象ID / 区分 / 影響範囲 / 質問要点 / 選択肢・推奨案 / 未回答時の扱い）、詳細・回答履歴の標準書式。
+   * `templates/USER_QUESTION.template.json`：1件の質問の構造例（`template_only: true`）。
+2. **ルール追記**:
+   * `CODING_RULES.md`：CR12 の補足および **CR26（ユーザーへの問いは質問リストへ溜め、依存のない作業を止めない）** を追加し、`blocking`（要停止）と `provisional`（推奨案先行・事後確認）の境界を明文化。
+   * `SHARED_CONTEXT.md`、`AGENT_RULES_FRAGMENT.md`、`README.md` に質問リスト運用とテンプレート参照を反映。
+
+---
+
+### v0.6.0（案B）：台帳ランタイム統合・ユーザー質問キューと `questions.md` 自動生成
+
+案A で定義した運用フローを既存の台帳正本（SQLite `records` の追記専用履歴）と HTTP/CLI へ統合しました（既存スキーマ v4 と 100% 後方互換）。
+
+| # | 機能・改善 | 内容 | 対象ファイル |
+| --- | --- | --- | --- |
+| 1 | **質問キューの正本 API** | `POST /v1/question_open`（起票：admin/coordinator/implementer/verifier）、`POST /v1/question_answer`（回答・不要化：admin/coordinator のみ、ワーカー自己完結を防止）、`GET /v1/questions`（`blocking` 優先の一覧とサマリー）を追加。 | `runtime/ledger.py`<br>`runtime/checklist.py` |
+| 2 | **非停止進行を保証する状態導出** | `blocking` 質問は紐付く対象チェックのみを `blocked`（`user_question_blocking` タグ）にし、無関係な並列チェックは通常通り `verified` まで進行可能。`provisional` 質問はチェック自体を止めず先行を許容しつつ、未回答質問（`open > 0`）が残る間はプロジェクト全体の `complete` を `false` に維持。 | `runtime/ledger.py` |
+| 3 | **`questions.md` / `questions.json` 自動生成と CLI** | `checklist.py export` / `watch` で `progress.md` / `progress.json` と同時に `questions.md` / `questions.json` を原子書き出し。`progress.md` 先頭にも未回答件数サマリーを表示。CLI に `questions`, `question-open`, `question-answer` を追加。 | `runtime/checklist.py` |
+
+**追加したテスト（+3件）**:
+* `test_user_question_blocking_pauses_only_target_check_while_other_checks_proceed` (`runtime/test_ledger.py`)
+* `test_user_question_provisional_allows_check_progress_but_holds_project_completion` (`runtime/test_ledger.py`)
+* `test_cli_question_lifecycle_and_export_generates_questions_markdown` (`runtime/test_checklist.py`)
+
+---
+
 ## 3. 最終検証結果
 
 * **ユニットテスト**: `python3 -m unittest discover -s runtime -p "test_*.py" -v`
-  * **91 / 91 合格**（所要時間: 36.067秒 / エラー・スキップ 0 件）
+  * **94 / 94 合格**（所要時間: 42.430秒 / エラー・スキップ 0 件）
 * **自動配送デモ**: `python3 runtime/execution_demo.py --dispatch`
   * 検査失敗（`changes_requested`, 0/1）→ 修正後実行成功（`review_pending`, 0/1）→ ログ未取得合格の拒否確認 → 独立確認（`verified`, 1/1）→ 契約版更新による失効（`stale`, 0/1）→ dispatcher 再起動後の再配送 0 件、すべて正常確認。
 
 ---
 
-## 4. 今後の推奨ロードマップ（v0.6.0 以降）
+## 4. 今後の推奨ロードマップ（v0.7.0 以降）
 
-1. **AI エージェント接続アダプター / MCP サーバー層（v0.6.0 候補）**:
-   * 厳格な台帳 API（`request_id`, `check_revision`, `owner_generation`, `attempt_id`, 証拠アップロード・取得・判定）を、実装担当 AI / 確認担当 AI / 進行役 AI が役割別の最小権限で安全に操作できる薄いラッパーまたは MCP サーバーとして提供。
-2. **大規模プロジェクト向け `snapshot()` キャッシュ（v0.6.x 候補）**:
+1. **AI エージェント接続アダプター / MCP サーバー層（v0.7.0 候補）**:
+   * 厳格な台帳 API（`request_id`, `check_revision`, `owner_generation`, `attempt_id`, 質問起票・証拠提出・判定）を、実装担当 AI / 確認担当 AI / 進行役 AI が役割別の最小権限で安全に操作できる薄いラッパーまたは MCP サーバーとして提供。
+2. **大規模プロジェクト向け `snapshot()` キャッシュ（v0.7.x 候補）**:
    * `source_sequence` をキーにしたメモリ内スナップショットキャッシュを導入し、履歴が数万件に増加した環境での高頻度 `watch` ポーリング負荷を削減。
 3. **ライセンス明示（`LICENSE` ファイル）**:
    * 公開リポジトリとしての利用条件を明確化するため、希望のライセンスファイルを追加。

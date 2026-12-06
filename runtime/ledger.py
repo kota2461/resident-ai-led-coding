@@ -39,6 +39,9 @@ RESERVED = {"con", "prn", "aux", "nul", "conin", "conout"} | {
 }
 ROLES = {"coordinator", "implementer", "verifier", "viewer", "runner"}
 METHODS = {"artifact_inspection", "independent_rerun"}
+QUESTION_MODES = {"blocking", "provisional"}
+QUESTION_RESOLUTIONS = {"answered", "superseded"}
+MAX_QUESTION_OPTIONS = 8
 RUN_OUTCOMES = {"passed", "failed", "timed_out", "output_limit", "start_failed",
                 "input_changed", "runner_error", "indeterminate"}
 MAX_RUN_LOG = 262144
@@ -226,6 +229,11 @@ def _normalize(operation, payload):
                         "inputs_unchanged", "error"}, set()),
         "run_inspect": ({"project_id", "check_id", "check_revision", "owner_generation", "attempt_id",
                          "report_id", "run_id"}, set()),
+        "question_open": ({"project_id", "question_id", "mode", "title", "question", "options",
+                           "default_behavior", "impact"},
+                          {"check_id", "context", "recommended_option"}),
+        "question_answer": ({"project_id", "question_id", "status", "answer"},
+                            {"selected_option", "decided_by", "reference"}),
     }
     if operation not in definitions:
         raise LedgerError("Unknown operation")
@@ -240,7 +248,7 @@ def _normalize(operation, payload):
     for field in ("request_id", "project_id", "check_id", "principal_id", "task_id", "operation_id",
                   "attempt_id", "evidence_id", "report_id", "verification_id", "blocker_id",
                   "responsible_principal_id", "scope_revision", "criterion_revision", "command_id",
-                  "command_revision", "runner_principal_id", "run_id", "claim_id"):
+                  "command_revision", "runner_principal_id", "run_id", "claim_id", "question_id"):
         if field in result:
             result[field] = _id(result[field], field)
     for field in ("check_revision", "owner_generation"):
@@ -332,6 +340,44 @@ def _normalize(operation, payload):
             raise LedgerError("passed requires exit 0, a start time, unchanged inputs and complete logs")
         if result["outcome"] == "failed" and (code is None or code == 0 or result["started_at"] is None):
             raise LedgerError("failed requires a nonzero exit code and a start time")
+    elif operation == "question_open":
+        result["mode"] = _enum(result["mode"], QUESTION_MODES, "mode")
+        result["title"] = _text(result["title"], "title", 256)
+        result["question"] = _text(result["question"], "question", 4096)
+        result["default_behavior"] = _text(result["default_behavior"], "default_behavior", 1024)
+        result["impact"] = _text(result["impact"], "impact", 1024)
+        if "context" in result:
+            result["context"] = _text(result["context"], "context", 4096)
+        raw_options = result["options"]
+        if not isinstance(raw_options, list) or not 1 <= len(raw_options) <= MAX_QUESTION_OPTIONS:
+            raise LedgerError(f"options must contain 1-{MAX_QUESTION_OPTIONS} items")
+        options = []
+        seen_option_ids = set()
+        for item in raw_options:
+            _keys(item, {"id", "label", "summary"}, label="question option")
+            opt_id = _id(item["id"], "option id")
+            if opt_id in seen_option_ids:
+                raise LedgerError("options contains duplicate option ids")
+            seen_option_ids.add(opt_id)
+            options.append({"id": opt_id, "label": _text(item["label"], "option label", 256),
+                            "summary": _text(item["summary"], "option summary", 1024)})
+        result["options"] = options
+        if "recommended_option" in result:
+            rec = _id(result["recommended_option"], "recommended_option")
+            if rec not in seen_option_ids:
+                raise LedgerError("recommended_option must match one of the declared option ids")
+            result["recommended_option"] = rec
+    elif operation == "question_answer":
+        result["status"] = _enum(result["status"], QUESTION_RESOLUTIONS, "status")
+        result["answer"] = _text(result["answer"], "answer", 4096)
+        if "selected_option" in result:
+            if result["status"] != "answered":
+                raise LedgerError("selected_option can only be set when status is answered")
+            result["selected_option"] = _id(result["selected_option"], "selected_option")
+        if "decided_by" in result:
+            result["decided_by"] = _text(result["decided_by"], "decided_by", 128)
+        if "reference" in result:
+            result["reference"] = _text(result["reference"], "reference", 512)
     return result
 
 
@@ -726,7 +772,10 @@ class Ledger:
                 stored_response = _strip_content_base64(response)
             else:
                 stored_response = dict(response)
-            event_sequence = self._event(db, actor, operation, stored_response, data.get("project_id"), data.get("check_id"))
+            event_check_id = data.get("check_id")
+            if event_check_id is None and operation == "question_answer":
+                event_check_id = response.get("check_id") or None
+            event_sequence = self._event(db, actor, operation, stored_response, data.get("project_id"), event_check_id)
             response["event_sequence"] = event_sequence
             stored_response["event_sequence"] = event_sequence
             db.execute("INSERT INTO requests VALUES(?,?,?,?,?,?)", (actor["principal_id"], data["request_id"], operation,
@@ -1363,6 +1412,115 @@ class Ledger:
                       check_revision=check["check_revision"], created_at=_now())
         return self._insert(db, "blocker", str(uuid.uuid4()), record)
 
+    def _op_question_open(self, db, actor, data):
+        # ユーザーへの問いは閲覧専用・runner 以外のプロジェクト参加者が起票できる。
+        self._require_role(actor, {"admin", "coordinator", "implementer", "verifier"})
+        project = self._project(db, data["project_id"])
+        check_id = data.get("check_id", "")
+        entity_id = None
+        if check_id:
+            check = self._check(db, data["project_id"], check_id, active=True)
+            entity_id = check["definition"]["entity_id"]
+        if self._optional_record(db, data["project_id"], "question_open", data["question_id"]) is not None:
+            raise LedgerError("Question with this question_id already exists", 409)
+        record = {
+            "project_id": data["project_id"], "question_id": data["question_id"],
+            "check_id": check_id, "entity_id": entity_id,
+            "scope_revision": project["scope_revision"],
+            "mode": data["mode"], "title": data["title"], "question": data["question"],
+            "context": data.get("context"), "options": data["options"],
+            "recommended_option": data.get("recommended_option"),
+            "default_behavior": data["default_behavior"], "impact": data["impact"],
+            "status": "open", "asked_by": actor["principal_id"],
+            "principal_id": actor["principal_id"], "session_id": actor["session_id"],
+            "created_at": _now(),
+        }
+        return self._insert(db, "question_open", data["question_id"], record)
+
+    def _op_question_answer(self, db, actor, data):
+        # ユーザー回答の反映は管理者または進行役のみに限定し、ワーカーの自己完結を防ぐ。
+        self._require_role(actor, {"admin", "coordinator"})
+        self._project(db, data["project_id"])
+        opened = self._record(db, data["project_id"], "question_open", data["question_id"])
+        if self._optional_record(db, data["project_id"], "question_resolution", data["question_id"]) is not None:
+            raise LedgerError("Question has already been resolved", 409)
+        selected = data.get("selected_option")
+        if selected is not None:
+            valid_ids = {item["id"] for item in opened["options"]}
+            if selected not in valid_ids:
+                raise LedgerError("selected_option does not match any option of this question")
+        record = {
+            "project_id": data["project_id"], "question_id": data["question_id"],
+            "check_id": opened["check_id"], "entity_id": opened.get("entity_id"),
+            "status": data["status"], "selected_option": selected,
+            "answer": data["answer"], "decided_by": data.get("decided_by") or actor["principal_id"],
+            "reference": data.get("reference"),
+            "principal_id": actor["principal_id"], "session_id": actor["session_id"],
+            "created_at": _now(),
+        }
+        return self._insert(db, "question_resolution", data["question_id"], record)
+
+    def _questions_projection(self, db, project_id):
+        opened = self._records(db, project_id, kind="question_open")
+        resolutions = {
+            item["question_id"]: item
+            for item in self._records(db, project_id, kind="question_resolution")
+        }
+        open_items = []
+        resolved_items = []
+        by_check = {}
+        blocking_open = 0
+        provisional_open = 0
+        answered = 0
+        superseded = 0
+        for item in opened:
+            resolution = resolutions.get(item["question_id"])
+            entry = dict(item)
+            entry["resolution"] = resolution
+            if resolution is None:
+                entry["status"] = "open"
+                open_items.append(entry)
+                if entry["mode"] == "blocking":
+                    blocking_open += 1
+                else:
+                    provisional_open += 1
+                if entry["check_id"]:
+                    by_check.setdefault(entry["check_id"], []).append(entry)
+            else:
+                entry["status"] = resolution["status"]
+                resolved_items.append(entry)
+                if resolution["status"] == "answered":
+                    answered += 1
+                else:
+                    superseded += 1
+        # blocking の質問を優先し、同一区分内は起票順に並べる。
+        open_items.sort(key=lambda item: (0 if item["mode"] == "blocking" else 1, item["record_sequence"]))
+        resolved_items.sort(key=lambda item: item["resolution"]["record_sequence"], reverse=True)
+        summary = {
+            "total": len(opened), "open": len(open_items),
+            "blocking_open": blocking_open, "provisional_open": provisional_open,
+            "answered": answered, "superseded": superseded,
+        }
+        return {"summary": summary, "open_questions": open_items,
+                "resolved_questions": resolved_items, "open_by_check": by_check}
+
+    def questions(self, token, project_id):
+        project_id = _id(project_id, "project_id")
+        with self._transaction() as db:
+            actor = self._auth(db, token)
+            self._project_access(actor, project_id)
+            project = self._project(db, project_id)
+            projection = self._questions_projection(db, project_id)
+            sequence = db.execute("SELECT COALESCE(MAX(sequence),0) FROM events WHERE project_id=?", (project_id,)).fetchone()[0]
+            return {
+                "project_id": project_id, "scope_revision": project["scope_revision"],
+                "snapshot_id": f"{project_id}:{sequence}", "as_of": _now(),
+                "source_last_updated_at": project["updated_at"], "source_sequence": sequence,
+                "sync_state": "current", "summary": projection["summary"],
+                "open_questions": projection["open_questions"],
+                "resolved_questions": projection["resolved_questions"],
+            }
+
     def _project_records(self, db, project):
         grouped = {}
         for row in db.execute("SELECT * FROM records WHERE project_id=? ORDER BY sequence", (project,)):
@@ -1628,11 +1786,30 @@ class Ledger:
             self._project_access(actor, project_id)
             project = self._project(db, project_id)
             records = self._project_records(db, project_id)
+            q_proj = self._questions_projection(db, project_id)
             rows = []
             for item in db.execute("SELECT * FROM checks WHERE project_id=? AND active=1 ORDER BY check_id", (project_id,)):
                 check = {"project_id": project_id, "check_id": item["check_id"], "check_revision": item["revision"],
                          "active": True, "definition": json.loads(item["definition_json"])}
-                rows.append(self._row_projection(check, records.get(item["check_id"], {})))
+                row = self._row_projection(check, records.get(item["check_id"], {}))
+                check_questions = q_proj["open_by_check"].get(item["check_id"], [])
+                row["open_questions_total"] = len(check_questions)
+                row["open_questions"] = [
+                    {key: q[key] for key in ("question_id", "mode", "title", "recommended_option", "default_behavior")}
+                    for q in check_questions[:10]
+                ]
+                blocking_questions = [q for q in check_questions if q["mode"] == "blocking"]
+                provisional_questions = [q for q in check_questions if q["mode"] == "provisional"]
+                if blocking_questions:
+                    row["tags"].append("user_question_blocking")
+                    if row["display_status"] in {"verified", "review_pending", "in_progress", "not_started"}:
+                        row["display_status"] = "blocked"
+                    if not row["blockers"]:
+                        ids = ", ".join(q["question_id"] for q in blocking_questions[:3])
+                        row["next_action"] = f"ユーザー質問 ({ids}) の回答を待つ（他項目は並列継続可能）。"
+                if provisional_questions:
+                    row["tags"].append("user_question_provisional")
+                rows.append(row)
             by_id = {row["check_id"]: row for row in rows}
             visited = set()
 
@@ -1664,12 +1841,16 @@ class Ledger:
                                  "summary": self._summary(subset), "optional_summary": self._summary(subset, required=False)})
             sequence = db.execute("SELECT COALESCE(MAX(sequence),0) FROM events WHERE project_id=?", (project_id,)).fetchone()[0]
             summary = self._summary(rows)
+            if q_proj["summary"]["open"] > 0:
+                # 未回答のユーザー質問（blocking / provisional）が残る間は全体完了にしない。
+                summary["complete"] = False
             optional_summary = self._summary(rows, required=False)
             compact_rows = [self._compact_progress_row(row) for row in rows]
             return {"project_id": project_id, "scope_revision": project["scope_revision"],
                     "snapshot_id": f"{project_id}:{sequence}", "as_of": _now(),
                     "source_last_updated_at": project["updated_at"], "source_sequence": sequence, "sync_state": "current",
                     "checks": compact_rows, "summary": summary, "optional_summary": optional_summary,
+                    "questions_summary": q_proj["summary"],
                     "entities": entities, "projection_limits": {"text_utf8_bytes": PROGRESS_TEXT_BYTES,
                     "blockers_shown": PROGRESS_BLOCKERS, "blocker_text_utf8_bytes": 512,
                     "runtime_detail_bytes_per_row": PROGRESS_EXTRA_BYTES}}
@@ -1686,7 +1867,7 @@ class Ledger:
         operation = event["operation"]
         group = {key: [] for key in ("definitions", "assignments", "starts", "reports", "verifications",
                                     "inspections", "blockers", "evidence", "events", "run_requests", "run_claims",
-                                    "run_results", "run_inspections")}
+                                    "run_results", "run_inspections", "questions", "question_resolutions")}
         updated_in_scope = payload.get("updated_checks") if operation == "scope" else None
         removed_in_scope = payload.get("removed_checks") if operation == "scope" else None
         if operation == "scope" and isinstance(updated_in_scope, list):
@@ -1697,7 +1878,8 @@ class Ledger:
         key_by_kind = {"definition": "definitions", "assignment": "assignments", "start": "starts",
                        "report": "reports", "verification": "verifications", "inspection": "inspections", "blocker": "blockers",
                        "run_request": "run_requests", "run_claim": "run_claims", "run_result": "run_results",
-                       "run_inspection": "run_inspections"}
+                       "run_inspection": "run_inspections", "question_open": "questions",
+                       "question_resolution": "question_resolutions"}
         record_sequence = payload.get("record_sequence")
         if type(record_sequence) is int:
             record = db.execute("SELECT * FROM records WHERE sequence=? AND project_id=? AND check_id=?",
@@ -1740,6 +1922,7 @@ class Ledger:
                     "definitions": [], "assignments": [], "starts": [], "reports": [], "verifications": [],
                     "inspections": [], "blockers": [], "evidence": [], "events": [],
                     "run_requests": [], "run_claims": [], "run_results": [], "run_inspections": [],
+                    "questions": [], "question_resolutions": [],
                     "next_after": after, "has_more": False, "cursor_kind": "event_sequence",
                     "page_byte_limit": READ_PAGE_BYTES, "page_event_limit": HISTORY_PAGE_EVENTS}
             used = len(_json(data).encode("utf-8")) + 1024
@@ -1778,7 +1961,8 @@ class Ledger:
                          "principal_id", "task_id", "operation_id", "attempt_id", "owner_generation", "check_revision",
                          "scope_revision", "status", "result", "claim", "accepted_current", "changed", "active_check_count",
                          "resolved", "sha256", "size", "size_bytes", "record_sequence", "run_id", "claim_id",
-                         "runner_principal_id", "command_id", "command_revision", "manifest_sha256", "outcome", "exit_code", "state"}
+                         "runner_principal_id", "command_id", "command_revision", "manifest_sha256", "outcome", "exit_code", "state",
+                         "question_id", "mode", "title", "selected_option", "decided_by"}
         event["data"] = {key: value for key, value in source.items() if key in scalar_fields and
                          (value is None or type(value) in (str, int, bool, float))}
         for key in ("affected_checks", "invalidated_dependents", "reasons"):

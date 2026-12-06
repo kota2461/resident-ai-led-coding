@@ -1,4 +1,4 @@
-# 台帳ランタイム v0.5.1 基盤契約
+# 台帳ランタイム v0.6.0 基盤契約
 
 設計ID: `SPEC-LEDGER-001` / API境界: `IF-LEDGER-001` / 表示境界: `IF-PROGRESS-001`
 
@@ -29,6 +29,7 @@ OS/ACLでDBと他担当のトークンを保護する責任はサービス運用
 - `snapshot(token: str, project_id: str) -> dict`：同一DBスナップショットによる一覧。
 - `history(token: str, project_id: str, check_id: str, after: int = 0) -> dict`：定義/割当/申告/判定のページ。`next_after` / `has_more`で続きを取得。
 - `events(token: str, project_id: str, after: int = 0) -> dict`：正本イベントの読み取り。
+- `questions(token: str, project_id: str) -> dict`：未回答（`blocking` 優先）および回答済み・不要化のユーザー質問一覧とサマリー。
 - `run(token: str, project_id: str, run_id: str) -> dict`：登録検査の要求・取得・終了・ログ・現在の有効性。
 - `LedgerError(message, status=400)`：HTTP/CLIへ渡すエラー。秘密の値を含めない。
 
@@ -57,6 +58,8 @@ OS/ACLでDBと他担当のトークンを保護する責任はサービス運用
 | `verify` | `project_id, check_id, check_revision, owner_generation, attempt_id, verification_id, report_id, result, method, findings, observed_result, review_evidence_ids, not_applicable_reason?` | 割当済みverifier。作者・寄与者を除外 |
 | `revise` | `project_id, check_id, baseline, criterion_revision, expected_result, reason` | admin/coordinator。対象と推移的依存先のrevisionを更新 |
 | `block` | `project_id, check_id, blocker_id, reason, responsible_principal_id, next_action, resolved, check_revision?, owner_generation?, attempt_id?` | admin/coordinatorまたは現行の割当担当。ワーカーは末尾3項目を必須として現行割当を照合 |
+| `question_open` | `project_id, question_id, mode, title, question, options, default_behavior, impact, check_id?, context?, recommended_option?` | admin/coordinator/implementer/verifier。`mode` は `blocking`（対象項目のみ保留）または `provisional`（推奨案で先行・事後確認） |
+| `question_answer` | `project_id, question_id, status, answer, selected_option?, decided_by?, reference?` | admin/coordinator。`status` は `answered` / `superseded`。ワーカーの自己完結を拒否 |
 
 `principal.role`: `coordinator`, `implementer`, `verifier`, `viewer`, `runner`。`admin`はbootstrap専用。
 `projects`: 許可されたproject IDの配列（空も許容）。admin以外の万能スコープは作らない。
@@ -145,7 +148,7 @@ HTTP応答上限内へ収める。省略した長文をもとに合否や分母�
 
 - `GET /health`: 認証不要の起動確認。
 - `POST /v1/<operation>`: JSON、個別Bearer token、上記applyへ渡す。
-- `GET /v1/progress?project_id=...` / `GET /v1/history?project_id=...&check_id=...&after=0`
+- `GET /v1/progress?project_id=...` / `GET /v1/questions?project_id=...` / `GET /v1/history?project_id=...&check_id=...&after=0`
 - `GET /v1/events?project_id=...&after=...`
 - `GET /v1/runs?project_id=...&run_id=...`、v0.4のrunner専用 `GET /v1/dispatch-queue` とrun更新操作は追加契約に従う。
 - bindは127.0.0.1のみ。Hostを実ポートと照合し、Originを拒否。CORS無し。
@@ -155,8 +158,9 @@ HTTP応答上限内へ収める。省略した長文をもとに合否や分母�
 - `checklist.py --url http://127.0.0.1:8766 --token-file FILE request OP --json INPUT`
 - `... principal-add --principal NAME --role ROLE --project PROJECT --token-out FILE`
 - `... principal-revoke --principal NAME --reason REASON [--request-id ID]`
-- `... progress --project PROJECT` / `... history --project PROJECT --check CHECK`
-- `... export --project PROJECT --out DIR`：JSON/Markdownの読取専用スナップショット。POSIXでは `flock` による排他ロックを使う。
+- `... progress --project PROJECT` / `... questions --project PROJECT [--markdown]` / `... history --project PROJECT --check CHECK`
+- `... question-open ...` / `... question-answer ...`：ユーザーへの問いを質問キューへ起票・回答反映する補助。
+- `... export --project PROJECT --out DIR`：`progress.json` / `progress.md` に加え、`questions.json` / `questions.md` の読取専用スナップショットを出力。POSIXでは `flock` による排他ロックを使う。
 - `... evidence-add` / `... inspect`：ファイルbytesとAPIの間を安全に接続する補助（`inspect` は一時ファイル経由で原子書き込み）。
 - `... notify --project PROJECT --relay-data DIR`：確定eventを既存Board.postへ参照通知。
   event IDから決まるmessage IDで再送。同じ通知から再確認を自動発火しない。
