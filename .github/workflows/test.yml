@@ -42,3 +42,12 @@ jobs:
           out=$(mktemp -d .local/ci-dispatch-demo.XXXXXX)
           python3 runtime/execution_demo.py --dispatch --out "$out"
           rm -rf "$out"
+
+      - name: 非AI進行オーケストレーターデモの通し検証（1枠・2枠）
+        run: |
+          mkdir -p .local
+          out1=$(mktemp -d .local/ci-orch-ts.XXXXXX)
+          out2=$(mktemp -d .local/ci-orch-cr.XXXXXX)
+          python3 runtime/orchestrator_demo.py --mode time_slice --out "$out1"
+          python3 runtime/orchestrator_demo.py --mode cross_review --out "$out2"
+          rm -rf "$out1" "$out2"

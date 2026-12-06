@@ -3,7 +3,7 @@
 更新日: 2026-12-06（日本時間）
 
 設計基準: `shared-dev-context-v0.3`  
-ランタイム: `runtime-v0.6.1`
+ランタイム: `runtime-v0.7.0`
 
 ## 今回の実装範囲
 
@@ -24,8 +24,9 @@
 | runと対象版・両担当・入力hashの結合 | 実装 | `run_request` / `run_inspect` / `independent_rerun` |
 | 再送時の重複起動防止・結果不明の扱い | 永続状態と単一claimで実装 | `runtime/runner.py` |
 | 検査要求の自動配送・runner常駐キュー | 実装（v0.5.0で未claim失効行の自動除去トリガーを追加） | `runtime/dispatcher.py` / `GET /v1/dispatch-queue` |
-| 自動テスト・デモ検証 CI | v0.5.1で実装 | `.github/workflows/test.yml` |
-| モデルAPI・Codex/Claude等の自動起動と割当 | 未実装 | 接続先・権限・予算を決めて追加 |
+| 自動テスト・デモ検証 CI | v0.5.1で実装（v0.7.0でオーケストレーターデモ検証を追加） | `.github/workflows/test.yml` |
+| 1〜2枠向け非AI進行オーケストレーター（時分割・たすき掛け・最小権限アダプター起動） | v0.7.0プロトタイプで実装 | `runtime/orchestrator.py` / `runtime/ORCHESTRATOR_CONTRACT.md` |
+| 商用モデルAPI・Codex/Claude実体アダプター接続 | 未実装（サンプルアダプターの差し替えで接続可能） | `runtime/examples/mock_worker_adapter.py` を雛形に作成 |
 | 作業フォルダ変更の自動検出 | 未実装 | 現在は管理側が基準版変更を登録 |
 | クラウド・複数ホスト間の接続 | 未実装 | 現在はloopbackのみ |
 | OSユーザー・ACL・VMによる強制隔離 | 自動設定なし | 導入環境の運用者が設定 |

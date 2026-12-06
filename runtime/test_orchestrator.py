@@ -1,0 +1,251 @@
+"""Tests for the non-AI orchestrator prototype (time-slice, cross-review, isolation)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import orchestrator
+from orchestrator_demo import demonstrate
+
+
+class OrchestratorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="orch-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.python = str(Path(sys.executable).resolve())
+
+    def _write_config(self, data):
+        path = self.root / "config.json"
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def _valid_config(self):
+        return {
+            "schema_version": 1, "project_id": "demo", "url": "http://127.0.0.1:8766",
+            "mode": "time_slice", "batch_limit": 2,
+            "coordinator_token_file": str(self.root / "coord.token"),
+            "workers": [{
+                "worker_id": "agent-a",
+                "implementer": {
+                    "principal_id": "impl-a", "token_file": str(self.root / "impl-a.token"),
+                    "argv": [self.python, "-c", "print('ok')"], "timeout_seconds": 10,
+                },
+                "verifier": {
+                    "principal_id": "verify-a", "token_file": str(self.root / "verify-a.token"),
+                    "argv": [self.python, "-c", "print('ok')"], "timeout_seconds": 10,
+                },
+            }],
+        }
+
+    def test_config_validation_rejects_duplicate_principals_shared_coord_token_and_bad_argv(self):
+        cfg = self._valid_config()
+        loaded = orchestrator.load_config(self._write_config(cfg))
+        self.assertEqual(loaded["project_id"], "demo")
+
+        # coordinator トークンの流用を拒否
+        bad_token = json.loads(json.dumps(cfg))
+        bad_token["workers"][0]["implementer"]["token_file"] = bad_token["coordinator_token_file"]
+        with self.assertRaises(orchestrator.OrchestratorError):
+            orchestrator.load_config(self._write_config(bad_token))
+
+        # 同一 principal_id の使い回しを拒否
+        bad_pid = json.loads(json.dumps(cfg))
+        bad_pid["workers"][0]["verifier"]["principal_id"] = "impl-a"
+        with self.assertRaises(orchestrator.OrchestratorError):
+            orchestrator.load_config(self._write_config(bad_pid))
+
+        # 相対パス argv[0] と .bat を拒否
+        for exe in ("python3", "/usr/bin/run.bat"):
+            bad_argv = json.loads(json.dumps(cfg))
+            bad_argv["workers"][0]["implementer"]["argv"] = [exe]
+            with self.assertRaises(orchestrator.OrchestratorError):
+                orchestrator.load_config(self._write_config(bad_argv))
+
+        # 不正なモードを拒否
+        bad_mode = json.loads(json.dumps(cfg))
+        bad_mode["mode"] = "parallel_free_for_all"
+        with self.assertRaises(orchestrator.OrchestratorError):
+            orchestrator.load_config(self._write_config(bad_mode))
+
+    def test_time_slice_rotates_implement_batch_then_verify_batch_with_single_worker(self):
+        # 1枠（agent-a）で実装2件のバッチ後に完全セッション分離で確認2件へ切り替わり 2/2 完了することを検証する。
+        out = self.root / "demo-time-slice"
+        result = demonstrate(out, mode="time_slice")
+        self.assertTrue(result["complete"])
+        self.assertEqual((result["verified"], result["denominator"]), (2, 2))
+        roles = [a["role"] for a in result["actions"]]
+        self.assertEqual(roles, ["implementer", "implementer", "verifier", "verifier"])
+        self.assertEqual({a["worker_id"] for a in result["actions"]}, {"agent-a"})
+        self.assertEqual({a["principal_id"] for a in result["actions"][:2]}, {"impl-a"})
+        self.assertEqual({a["principal_id"] for a in result["actions"][2:]}, {"verify-a"})
+
+    def test_cross_review_pairs_different_workers_and_continues_around_blocking_question(self):
+        # 2枠たすき掛けで、blocking 質問の出たチェックだけ保留し他方を先に完了させ、回答後に 2/2 完了することを検証する。
+        out = self.root / "demo-cross-review"
+        result = demonstrate(out, mode="cross_review")
+        self.assertTrue(result["complete"])
+        self.assertEqual((result["verified"], result["denominator"]), (2, 2))
+        # check-alpha が質問待ちの間、check-beta が先に verified (1/2) まで到達していること。
+        self.assertEqual(result["mid_waiting_verified"], 1)
+        self.assertEqual(result["open_questions_after"], 0)
+        self.assertEqual(result["answered_questions_after"], 1)
+        # 各チェックの実装担当ワーカーと確認担当ワーカーが異なること（たすき掛けクロスレビュー）。
+        by_check = {}
+        for action in result["actions"]:
+            by_check.setdefault(action["check_id"], {})[action["role"]] = action["worker_id"]
+        for check_id in ("check-alpha", "check-beta"):
+            self.assertIn("implementer", by_check[check_id])
+            self.assertIn("verifier", by_check[check_id])
+            self.assertNotEqual(by_check[check_id]["implementer"], by_check[check_id]["verifier"])
+        # 質問待ち時のスナップショットに questions.md が生成されていること。
+        self.assertTrue((out / "01-waiting-for-user" / "questions.md").exists())
+        self.assertTrue((out / "02-complete" / "progress.md").exists())
+
+    def test_dependency_upstream_priority_and_dry_run_makes_no_changes(self):
+        # 下流依存が多い上流チェックを優先選択し、dry_run では assign も起動も行わないことを検証する。
+        cfg = orchestrator.load_config(self._write_config(self._valid_config()))
+        fake_client = mock.Mock()
+        fake_client.progress.return_value = {
+            "project_id": "demo", "scope_revision": "v1", "source_sequence": 5,
+            "summary": {"complete": False},
+            "checks": [
+                {"check_id": "check-leaf", "display_status": "not_started", "dependencies": ["check-mid"],
+                 "blockers": [], "dependency_blockers": ["check-mid"], "tags": [], "assignments": {}, "contributors": []},
+                {"check_id": "check-mid", "display_status": "not_started", "dependencies": ["check-root"],
+                 "blockers": [], "dependency_blockers": ["check-root"], "tags": [], "assignments": {}, "contributors": []},
+                {"check_id": "check-root", "display_status": "not_started", "dependencies": [],
+                 "blockers": [], "dependency_blockers": [], "tags": [], "assignments": {}, "contributors": []},
+                {"check_id": "check-solo", "display_status": "not_started", "dependencies": [],
+                 "blockers": [], "dependency_blockers": [], "tags": [], "assignments": {}, "contributors": []},
+            ],
+        }
+        fake_client.questions.return_value = {"open_questions": []}
+        service = orchestrator.Orchestrator(cfg, self.root / "state", client=fake_client)
+        report = service.run_cycle(max_tasks=4, dry_run=True)
+        self.assertEqual(report["status"], "planned")
+        self.assertEqual(report["actions"][0]["check_id"], "check-root")
+        self.assertEqual(report["actions"][0]["downstream_weight"], 2)
+        fake_client.apply.assert_not_called()
+
+    def test_waiting_for_runner_skips_verifier_and_adapter_isolates_parent_secrets(self):
+        # independent_rerun 実行中は確認担当を起動せず、起動時は親の秘密環境変数を子へ渡さないことを検証する。
+        cfg = orchestrator.load_config(self._write_config(self._valid_config()))
+        fake_client = mock.Mock()
+        fake_client.progress.return_value = {
+            "project_id": "demo", "scope_revision": "v1", "source_sequence": 7,
+            "summary": {"complete": False},
+            "checks": [{
+                "check_id": "check-run", "display_status": "review_pending",
+                "method": "independent_rerun", "execution": {"state": "running"},
+                "dependencies": [], "blockers": [], "dependency_blockers": [],
+                "tags": [], "assignments": {}, "contributors": ["impl-a"],
+            }],
+        }
+        fake_client.questions.return_value = {"open_questions": []}
+        service = orchestrator.Orchestrator(cfg, self.root / "state-runner", client=fake_client)
+        report = service.run_cycle(max_tasks=2)
+        self.assertEqual(report["status"], "waiting_for_runner")
+        self.assertEqual(report["dispatched"], 0)
+        self.assertEqual(report["waiting_for_runner"], ["check-run"])
+
+        # 子プロセスへ親の秘密情報や coordinator トークンが渡らないことを直接検証する。
+        probe = self.root / "env_probe.py"
+        probe.write_text(
+            "import json, os\nprint(json.dumps(dict(os.environ), sort_keys=True))\n",
+            encoding="utf-8",
+        )
+        adapter = {
+            "principal_id": "impl-a", "token_file": str(self.root / "impl-a.token"),
+            "argv": [self.python, str(probe)], "timeout_seconds": 10,
+        }
+        packet = {"project_id": "demo", "check_id": "check-a", "role": "implementer"}
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "secret-parent-key", "COORD_SECRET": "do-not-leak"}):
+            res = orchestrator._run_adapter(adapter, packet, "http://127.0.0.1:8766")
+        self.assertTrue(res["ok"], res)
+        child_env = json.loads(res["stdout_tail"])
+        self.assertNotIn("OPENAI_API_KEY", child_env)
+        self.assertNotIn("COORD_SECRET", child_env)
+        self.assertEqual(child_env["AI_RELAY_TOKEN_FILE"], str(self.root / "impl-a.token"))
+        self.assertEqual(child_env["AI_RELAY_ROLE"], "implementer")
+
+    def test_worker_failure_applies_cooldown_without_blocking_other_checks_and_timeout_kills(self):
+        # 1件目のワーカーが失敗してもクールダウンして次のチェックへ進めること、およびタイムアウト停止を検証する。
+        failing = self.root / "fail_once.py"
+        failing.write_text(
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "pkt = json.loads(Path(os.environ['AI_RELAY_PACKET_FILE']).read_text(encoding='utf-8'))\n"
+            "sys.exit(1 if pkt['check_id'] == 'check-bad' else 0)\n",
+            encoding="utf-8",
+        )
+        cfg_data = self._valid_config()
+        cfg_data["workers"][0]["implementer"]["argv"] = [self.python, str(failing)]
+        cfg = orchestrator.load_config(self._write_config(cfg_data))
+        seq = {"val": 10}
+        checks = [
+            {"check_id": "check-bad", "check_revision": 1, "display_status": "not_started", "dependencies": [],
+             "blockers": [], "dependency_blockers": [], "tags": [],
+             "assignments": {"implementer": {"principal_id": "impl-a", "owner_generation": 1,
+                                             "attempt_id": "att-1", "task_id": "t-1", "operation_id": "o-1"}},
+             "contributors": []},
+            {"check_id": "check-good", "check_revision": 1, "display_status": "not_started", "dependencies": [],
+             "blockers": [], "dependency_blockers": [], "tags": [],
+             "assignments": {"implementer": {"principal_id": "impl-a", "owner_generation": 1,
+                                             "attempt_id": "att-2", "task_id": "t-2", "operation_id": "o-2"}},
+             "contributors": []},
+        ]
+        good_done = {"flag": False}
+
+        class FakeClient:
+            def progress(self, project_id):
+                # check-good の2回目読み取り時に進捗が進んだ状態を模擬する。
+                rows = [
+                    checks[0],
+                    dict(checks[1], display_status="review_pending" if good_done["flag"] else "not_started"),
+                ]
+                return {"project_id": project_id, "scope_revision": "v1", "source_sequence": seq["val"],
+                        "summary": {"complete": False}, "checks": rows}
+
+            def questions(self, project_id):
+                return {"open_questions": []}
+
+        real_run = orchestrator._run_adapter
+
+        def tracked_run(adapter, packet, url):
+            res = real_run(adapter, packet, url)
+            if packet["check_id"] == "check-good" and res["ok"]:
+                good_done["flag"] = True
+                seq["val"] += 1
+            return res
+
+        service = orchestrator.Orchestrator(cfg, self.root / "state-fail", client=FakeClient())
+        with mock.patch.object(orchestrator, "_run_adapter", side_effect=tracked_run):
+            report = service.run_cycle(max_tasks=2)
+        self.assertEqual([a["check_id"] for a in report["actions"]], ["check-bad", "check-good"])
+        self.assertFalse(report["actions"][0]["ok"])
+        self.assertIn("retry_after_seconds", report["actions"][0])
+        self.assertTrue(report["actions"][1]["ok"])
+        self.assertTrue(report["actions"][1]["progressed"])
+
+        # タイムアウト超過したワーカーが確実に停止されることを検証する。
+        sleeper = self.root / "hang.py"
+        sleeper.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+        slow_adapter = {
+            "principal_id": "impl-a", "token_file": str(self.root / "impl-a.token"),
+            "argv": [self.python, str(sleeper)], "timeout_seconds": 1,
+        }
+        res = orchestrator._run_adapter(slow_adapter, {"project_id": "demo", "check_id": "c", "role": "implementer"},
+                                        "http://127.0.0.1:8766")
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["timed_out"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
