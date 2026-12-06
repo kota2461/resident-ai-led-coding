@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""1〜2枠の限られたAI環境向け 非AI（決定論的）進行オーケストレーター（プロトタイプ v0.7.0）。
+"""1〜2枠の限られたAI環境向け 非AI（決定論的）進行オーケストレーター（プロトタイプ v0.7.1）。
 
 Python 3.10+ 標準ライブラリのみ。台帳HTTP APIを監視し、依存グラフ・質問キュー・
 登録検査の実行状態を考慮して、実装担当または独立確認担当の固定CLIアダプターを
@@ -30,7 +30,7 @@ from execution_contract import RunContractError, identifier
 from relay import atomic_write
 
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 MODES = {"time_slice", "cross_review"}
 CONFIG_LIMIT = 1024 * 1024
 MAX_WORKERS = 16
