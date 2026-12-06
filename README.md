@@ -25,4 +25,4 @@ printf '%s\n' "$out"
 - [作業台帳と役割別 CLI の使い方](runtime/README.md)
 - [検証記録](runtime/VERIFICATION.md)、[実装状況](IMPLEMENTATION_STATUS.md)、[バージョン別 修正・改善レポート](IMPROVEMENT_REPORT.md)
 - [開発の共通ルール](SHARED_CONTEXT.md)と[コーディングルール](CODING_RULES.md)
-- [チェックリスト・二次確認の仕様](CHECKLIST_VERIFICATION_SPEC.md)と[作業テンプレート](templates/)
+- [チェックリスト・二次確認の仕様](CHECKLIST_VERIFICATION_SPEC.md)、[ユーザー質問リストテンプレート](templates/USER_QUESTIONS.template.md)、[作業テンプレート](templates/)

@@ -1,0 +1,40 @@
+{
+  "template_only": true,
+  "schema_version": 1,
+  "document_revision": "shared-dev-context-v0.3",
+  "description": "1件のユーザー質問（判断待ち項目）の未記入構造例。実装済みAPIリクエストやJSON Schemaではありません。nullや空配列は未設定を意味します。",
+  "question_id": null,
+  "project_id": null,
+  "check_id": null,
+  "entity_id": null,
+  "mode": null,
+  "status": "open",
+  "title": null,
+  "question": null,
+  "context": null,
+  "options": [
+    {
+      "id": "a",
+      "label": null,
+      "summary": null
+    }
+  ],
+  "recommended_option": null,
+  "default_behavior": null,
+  "impact": null,
+  "asked_by": null,
+  "created_at": null,
+  "resolution": {
+    "status": null,
+    "selected_option": null,
+    "answer": null,
+    "decided_by": null,
+    "decided_at": null
+  },
+  "template_notes": [
+    "mode は blocking（対象項目のみ保留して他を継続）または provisional（容易に差し替え可能な範囲を推奨案で先行し事後確認）を表します。",
+    "status は open / answered / superseded のいずれかで、回答・不要化は元の起票記録を消さず履歴として追記します。",
+    "目的・完成条件・権限・外部送信・課金・破壊的変更・契約の非互換変更は provisional にせず必ず blocking で起票します。",
+    "このテンプレートファイルをそのまま台帳APIへ送信しないでください。"
+  ]
+}
