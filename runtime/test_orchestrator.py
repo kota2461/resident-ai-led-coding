@@ -367,6 +367,71 @@ class ReviewRegressionTests(unittest.TestCase):
         f.revise()
         self.assertEqual(f.row()["rejected_reports_this_revision"], 0)
 
+    def test_tenth_distinct_failure_reaches_next_producer_then_requires_fresh_review(self):
+        f = self.fixture
+        f.scope([f.definition(method="artifact_inspection")])
+        report = f.ready()
+        for index in range(9):
+            if index:
+                report = f.submit()
+            f.op("verify", f.verification_payload(report, result="fail"), "verify-a")
+        f.op("verify", f.verification_payload(report, result="fail"), "verify-a")
+        self.assertEqual(f.row()["rejected_reports_this_revision"], 9)
+        # The snapshot abbreviates long findings. The producer must get the end too.
+        findings = "長い独立所見。" * 450 + "末尾の改稿方針"
+        records = []
+        def adapter(config, packet, url):
+            nonlocal report
+            records.append(packet)
+            if packet["role"] == "implementer":
+                report = f.submit()
+            else:
+                f.inspect(report)
+                note = f.evidence("check-a", f.assignments[("check-a", "verifier")], "review_note")
+                result = "fail" if len(records) == 2 else "pass"
+                payload = f.verification_payload(report, result=result, notes=[note["id"]])
+                f.op("verify", dict(payload, findings=findings), "verify-a")
+            return {"ok": True, "exit_code": 0, "timed_out": False, "duration_ms": 1}
+        events = self.client.request.side_effect
+        from urllib.parse import parse_qs, urlsplit
+        def request(method, path):
+            if path.startswith("/v1/history?"):
+                after = int(parse_qs(urlsplit(path).query)["after"][0])
+                return f.ledger.history(f.tokens["coord"], "demo", "check-a", after)
+            return events(method, path)
+        self.client.request.side_effect = request
+        with mock.patch.object(orchestrator, "_run_adapter", side_effect=adapter):
+            first = self.service.run_cycle(auto_revise_after=10, max_tasks=3)
+            self.assertFalse(first["complete"])
+            self.assertEqual(f.snapshot()["summary"]["verified"], 0)
+            final = self.service.run_cycle(auto_revise_after=10, max_tasks=1)
+        self.assertEqual([p["role"] for p in records], ["implementer", "verifier"] * 2)
+        self.assertNotIn("revision_guidance", records[0])
+        self.assertIn("request_revision_advice", records[1])
+        guide = records[2]["revision_guidance"]
+        self.assertEqual(guide["rejection_count"], 10)
+        self.assertEqual(guide["findings"], findings)
+        self.assertEqual(guide["verification_id"], first["actions"][-1]["revision_source"])
+        self.assertEqual(guide["report_id"], records[1]["self_report"]["report_id"])
+        self.assertNotEqual(guide["report_id"], records[3]["self_report"]["report_id"])
+        self.assertNotIn("revision_guidance", records[3])
+        self.assertTrue(final["complete"])
+        self.assertEqual(f.snapshot()["questions_summary"]["total"], 0)
+
+    def test_auto_revise_respects_blocking_questions_and_revision_boundaries(self):
+        f = self.fixture
+        f.scope([f.definition(method="artifact_inspection")])
+        report = f.ready()
+        f.op("verify", f.verification_payload(report, result="fail"), "verify-a")
+        self.question("check-a")
+        self.assertEqual(self.service.run_cycle(auto_revise_after=1)["status"], "waiting_for_user")
+        f.op("question_answer", {"project_id": "demo", "question_id": "q-check-a",
+             "status": "answered", "selected_option": "A", "answer": "A"}, "coord")
+        f.revise()
+        with mock.patch.object(orchestrator, "_run_adapter", wraps=orchestrator._run_adapter) as run:
+            self.service.run_cycle(auto_revise_after=1, max_tasks=1)
+        self.assertNotIn("revision_guidance", run.call_args.args[1])
+
     def test_assignment_response_loss_isolated_and_existing_assignment_reused(self):
         f = self.fixture
         f.scope([f.definition(), f.definition("check-b")])

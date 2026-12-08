@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""1〜2枠の限られたAI環境向け 非AI（決定論的）進行オーケストレーター（プロトタイプ v0.8.2）。
+"""1〜2枠の限られたAI環境向け 非AI（決定論的）進行オーケストレーター（プロトタイプ v0.8.3）。
 
 Python 3.10+ 標準ライブラリのみ。台帳HTTP APIを監視し、依存グラフ・質問キュー・
 登録検査の実行状態を考慮して、実装担当または独立確認担当の固定CLIアダプターを
@@ -708,8 +708,46 @@ class Orchestrator:
             "impact": "対象チェックとその依存先",
         }
 
-    def run_cycle(self, *, max_tasks=4, dry_run=False, stop=None, review_interval=0):
+    def _revision_feedback(self, candidate, threshold):
+        """次の不合格で閾値に達する確認担当と、閾値以降の再制作担当を結ぶ。"""
+        row = candidate["row"]
+        count = row.get("rejected_reports_this_revision", 0)
+        if not threshold:
+            return {}
+        if candidate["role"] == "verifier" and count + 1 >= threshold:
+            return {"request_revision_advice":
+                    "不合格の場合のみ、findings に、未達条件・具体的な直し方・維持すべき点を簡潔に記す。"
+                    "完成稿を代筆せず、元の受入条件で独立に判定する。"}
+        if candidate["reason"] != "changes_requested" or count < threshold:
+            return {}
+        verdict = row["secondary_check"]
+        if not (verdict.get("accepted_current") and verdict["result"] == "fail"
+                and verdict["check_revision"] == row["check_revision"]
+                and verdict["report_id"] == row["self_report"]["report_id"]):
+            return {}
+        findings = verdict["findings"]
+        if "secondary_check.findings" in row.get("truncated_fields", []):
+            # 履歴はイベントカーソルでページングする。記録番号とは異なる。
+            after = 0
+            while True:
+                page = self.client.request("GET", row["history_ref"] + "&after=" + str(after))
+                full = next((v for v in page["verifications"]
+                             if v["verification_id"] == verdict["verification_id"]), None)
+                if full:
+                    findings = full["findings"]
+                    break
+                if not page["has_more"] or page["next_after"] <= after:
+                    raise ClientError("Could not retrieve the source verification for revision guidance")
+                after = page["next_after"]
+        return {"revision_guidance": {"report_id": verdict["report_id"],
+                                     "verification_id": verdict["verification_id"],
+                                     "check_revision": row["check_revision"],
+                                     "rejection_count": count, "findings": findings}}
+
+    def run_cycle(self, *, max_tasks=4, dry_run=False, stop=None, review_interval=0, auto_revise_after=0):
         """1巡回（最大 max_tasks 件）を実行し、構造化レポートを返す。"""
+        if auto_revise_after < 0 or (auto_revise_after and review_interval):
+            raise OrchestratorError("Choose either a non-negative auto_revise_after or review_interval")
         stop = stop or (lambda: False)
         now = time.monotonic()
         self.retry_at = {cid: due for cid, due in self.retry_at.items() if due > now}
@@ -770,12 +808,18 @@ class Orchestrator:
                 break
 
             before_seq = snapshot.get("source_sequence", 0)
+            stage = "question_open" if question else "assign"
             try:
                 if question:
                     self.client.apply("question_open", question)
                     report["status"] = "waiting_for_user"
                     report["open_questions"].append({k: question[k] for k in ("question_id", "mode", "check_id", "title")})
                     continue
+                stage = "revision_guidance"
+                feedback = self._revision_feedback(candidate, auto_revise_after)
+                if "revision_guidance" in feedback:
+                    action_plan["revision_source"] = feedback["revision_guidance"]["verification_id"]
+                stage = "assign"
                 assignment, newly_assigned = self._ensure_assignment(
                     candidate["row"], candidate["role"], candidate["adapter"]["principal_id"]
                 )
@@ -785,7 +829,7 @@ class Orchestrator:
                 report["errors"] += 1
                 report["status"] = "cooling_down"
                 report["actions"].append(dict(action_plan, ok=False, progressed=False,
-                                              stage="question_open" if question else "assign",
+                                              stage=stage,
                                               error=str(exc), retry_after_seconds=RETRY_SECONDS))
                 continue
             if newly_assigned:
@@ -795,6 +839,7 @@ class Orchestrator:
                     self.state["verify_cursor"] += 1
                 before_seq = assignment["event_sequence"]
             packet = self._build_packet(snapshot, candidate, assignment, q_view)
+            packet.update(feedback)
             exec_result = _run_adapter(candidate["adapter"], packet, self.config["url"])
             after_snapshot = self.client.progress(self.project_id)
             after_seq = after_snapshot.get("source_sequence", 0)
@@ -862,7 +907,10 @@ def parser():
     result.add_argument("--state-dir", required=True, help="Directory for orchestrator scheduling state")
     result.add_argument("--dry-run", action="store_true", help="Plan the next action without modifying ledger or launching workers")
     result.add_argument("--once", action="store_true", help="Run one bounded cycle then exit")
-    result.add_argument("--review-interval", type=int, default=0, help="Ask for guidance every N rejected submissions per check revision (0 disables)")
+    reviews = result.add_mutually_exclusive_group()
+    reviews.add_argument("--review-interval", type=int, default=0, help="Ask for guidance every N rejected submissions per check revision (0 disables)")
+    reviews.add_argument("--auto-revise-after", type=int, default=0, metavar="N",
+                         help="Forward the independent reviewer's revision advice after N rejected submissions (0 disables)")
     result.add_argument("--interval", type=float, default=5, help="Seconds between cycles in daemon mode (1-3600)")
     result.add_argument("--max-tasks", type=int, default=4, help="Maximum worker launches per cycle (1-50)")
     return result
@@ -870,8 +918,8 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if args.review_interval < 0:
-        print("--review-interval must be non-negative", file=sys.stderr)
+    if args.review_interval < 0 or args.auto_revise_after < 0:
+        print("Review thresholds must be non-negative", file=sys.stderr)
         return 2
     if not 1 <= args.interval <= 3600:
         print(json.dumps({"error": "--interval must be 1-3600 seconds"}), file=sys.stderr, flush=True)
@@ -901,7 +949,7 @@ def main(argv=None):
         while not stopping:
             try:
                 report = service.run_cycle(max_tasks=args.max_tasks, dry_run=args.dry_run, stop=lambda: stopping,
-                                           review_interval=args.review_interval)
+                                           review_interval=args.review_interval, auto_revise_after=args.auto_revise_after)
             except (OrchestratorError, ClientError, OSError) as exc:
                 print(json.dumps({"error": str(exc), "status": "error"}, ensure_ascii=False), file=sys.stderr, flush=True)
                 if args.once or args.dry_run:

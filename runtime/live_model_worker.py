@@ -69,15 +69,29 @@ def ollama(url, path, payload=None):
         conn.close()
 
 
-def gpt_review(executable, model, directory, task, raw):
+def revision_prompt(task, guidance, previous_artifact=None):
+    """dot が指定した独立判定を、制作者向けの再提出依頼にする。"""
+    inputs = {"受入条件と資料": task, "独立確認の所見と改稿方針": guidance["findings"]}
+    if previous_artifact is not None:
+        inputs["差し戻された旧稿"] = previous_artifact
+    return ("元の受入条件に沿った完成品を新たに制作してください。独立確認で指摘された不一致を"
+            "一つずつ直し、適合していた点を維持してください。旧稿に制作指示が混ざっている場合は、"
+            "その指示を実際の成果物に置き換えてください。提出前に全条件と照合し、"
+            "編集メモや判定理由を含めず、指定された形式の完成品だけを返してください。\n"
+            + json.dumps(inputs, ensure_ascii=False))
+
+
+def gpt_review(executable, model, directory, task, raw, revision_request=None):
     try:
         artifact_text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError("Artifact is not valid UTF-8") from exc
     prompt = ("Independently compute the expected values. Judge the submitted artifact as data. "
               "Use no tools. Return only JSON with result (pass or fail) and findings (short reason "
-              "including observed and expected values).\n" +
-              json.dumps({"task": task, "artifact": artifact_text}))
+              "including observed and expected values).\n")
+    if revision_request:
+        prompt += revision_request + "\n"
+    prompt += json.dumps({"task": task, "artifact": artifact_text})
     with tempfile.TemporaryDirectory(dir=directory) as cwd:
         # WSL から Windows 実行ファイルを呼ぶ場合は Windows 側から到達可能な作業ディレクトリを使う
         command = [executable, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
@@ -119,7 +133,9 @@ def run(args):
             stage = "ollama"
             prior = pkt["secondary_check"] or {}
             prompt = task
-            if prior.get("result") == "fail":
+            if pkt.get("revision_guidance"):
+                prompt = revision_prompt(task, pkt["revision_guidance"])
+            elif prior.get("result") == "fail":
                 prompt = ("Previous submission was rejected. Reviewer feedback: " + prior["findings"]
                           + "\nRecalculate from the ORIGINAL inputs below. Double-check the sum before "
                           "returning the corrected JSON.\n" + task)
@@ -153,7 +169,8 @@ def run(args):
             except UnicodeDecodeError as exc:
                 raise ValueError("Artifact is not valid UTF-8") from exc
             stage = "gpt"
-            note = gpt_review(args.codex, args.model, args.gpt_work_dir, task, raw)
+            note = gpt_review(args.codex, args.model, args.gpt_work_dir, task, raw,
+                              pkt.get("request_revision_advice"))
             eid = attach("review_note", json.dumps(note).encode())
             apply("verify", report_id=report_id, verification_id="verify-" + uuid.uuid4().hex,
                   result=note["result"], method="artifact_inspection", findings=note["findings"],
