@@ -200,7 +200,7 @@ def _definition(value):
     return result
 
 
-FAILURE_STAGES = {"adapter", "ollama", "evidence", "submit", "inspect", "gpt", "verify"}
+FAILURE_STAGES = {"adapter", "model", "review_model", "ollama", "evidence", "submit", "inspect", "gpt", "verify"}
 FAILURE_KINDS = {"TypeError", "ValueError", "KeyError", "ClientError", "OSError",
                  "TimeoutError", "InvalidResponse", "CommandFailed", "WorkerExit", "NoProgress"}
 

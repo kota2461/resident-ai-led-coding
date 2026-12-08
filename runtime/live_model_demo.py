@@ -12,7 +12,7 @@ import threading
 
 from checklist import Client, make_server, new_credential_file
 from ledger import Ledger
-from live_model_worker import ollama
+from live_model_worker import model_matches, ollama
 from orchestrator import Orchestrator, VERSION, load_config
 from orchestrator_demo import _definition
 from relay import atomic_write
@@ -27,7 +27,11 @@ def preflight(args, result):
     result["ollama_url"] = args.ollama_url
     result["stage"] = "ollama_preflight"
     tags = ollama(args.ollama_url, "/api/tags")
-    result["ollama_model_found"] = any(m["name"] == args.ollama_model for m in tags["models"])
+    models = tags.get("models", []) if isinstance(tags, dict) else []
+    result["ollama_model_found"] = any(
+        isinstance(m, dict) and model_matches(m.get("name"), args.ollama_model)
+        for m in models
+    )
     if not result["ollama_model_found"]:
         raise ValueError("Requested Ollama model is unavailable")
     result["stage"] = "gpt_preflight"
@@ -67,12 +71,13 @@ def run_trial(args, out, result):
             admin.apply("scope", dict(request_id="scope", project_id="live", scope_revision="v1",
                         reason="Rejection and repair trial", checks=[check]))
             workers = []
+            python_exe = str(Path(sys.executable).resolve())
             for pid, role, argv in (
                 ("ollama", "implementer", ["--url", args.ollama_url, "--model", args.ollama_model, "--inject-first"]),
                 ("gpt", "verifier", ["--codex", exe, "--model", args.gpt_model, "--gpt-work-dir", str(work)]),
             ):
                 adapter = dict(principal_id=pid, token_file=paths[pid], timeout_seconds=240,
-                               argv=[sys.executable, worker, *argv])
+                               argv=[python_exe, worker, *argv])
                 workers.append({"worker_id": pid, role: adapter})
             config = creds / "config.json"
             config.write_text(json.dumps(dict(schema_version=1, mode="cross_review", project_id="live",

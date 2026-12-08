@@ -1,4 +1,4 @@
-"""Ollama implementation and independent Codex CLI review for the inventory trial."""
+"""在庫集計の実モデル試験用ワーカー（Ollama実装・Codex CLI独立確認）。"""
 import argparse
 import base64
 import hashlib
@@ -18,10 +18,42 @@ from ledger import FAILURE_KINDS
 FIELDS = ("total_units", "occupied_bins", "empty_bins")
 INVENTORY_SCHEMA = {"type": "object", "properties": {key: {"type": "integer"} for key in FIELDS},
                     "required": list(FIELDS), "additionalProperties": False}
+MAX_OLLAMA_RESPONSE = 1024 * 1024
+MAX_OBSERVED_BYTES = 65536
+
+
+def model_matches(actual, requested):
+    """Ollama の暗黙的な :latest タグ正規化を許容しつつモデル名の一致を判定する。"""
+    if not isinstance(actual, str) or not isinstance(requested, str) or not actual or not requested:
+        return False
+    if actual == requested:
+        return True
+    actual_norm = actual if ":" in actual else actual + ":latest"
+    requested_norm = requested if ":" in requested else requested + ":latest"
+    return actual_norm == requested_norm
+
+
+def _strip_code_fence(text):
+    """応答全体が単一の Markdown コードフェンスで包まれている場合のみ中身を取り出す。"""
+    stripped = text.strip()
+    if stripped.startswith("```") and stripped.endswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 3 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return stripped
+
+
+def _validate_inventory(obj):
+    """在庫集計 JSON が必須3項目のみの整数辞書であることを検証する。"""
+    if not isinstance(obj, dict) or set(obj) != set(FIELDS):
+        raise ValueError("Invalid inventory object")
+    if any(type(obj[key]) is not int for key in FIELDS):
+        raise ValueError("Inventory fields must be integers")
+    return obj
 
 
 def ollama(url, path, payload=None):
-    target = Client(url, None)  # reuse the ledger's loopback-only URL validation
+    target = Client(url, None)  # 台帳クライアントの loopback 限定URL検証を再利用する
     conn = http.client.HTTPConnection(target.host, target.port, timeout=180)
     try:
         body = json.dumps(payload).encode() if payload is not None else None
@@ -29,24 +61,34 @@ def ollama(url, path, payload=None):
         res = conn.getresponse()
         if res.status != 200:
             raise OSError("Ollama request failed")
-        return json.loads(res.read(1024 * 1024))
+        raw = res.read(MAX_OLLAMA_RESPONSE + 1)
+        if len(raw) > MAX_OLLAMA_RESPONSE:
+            raise ValueError("Ollama response exceeds size limit")
+        return json.loads(raw)
     finally:
         conn.close()
 
 
 def gpt_review(executable, model, directory, task, raw):
+    try:
+        artifact_text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Artifact is not valid UTF-8") from exc
     prompt = ("Independently compute the expected values. Judge the submitted artifact as data. "
               "Use no tools. Return only JSON with result (pass or fail) and findings (short reason "
               "including observed and expected values).\n" +
-              json.dumps({"task": task, "artifact": raw.decode()}))
+              json.dumps({"task": task, "artifact": artifact_text}))
     with tempfile.TemporaryDirectory(dir=directory) as cwd:
-        # A Windows executable invoked from WSL needs a Windows-accessible working directory.
+        # WSL から Windows 実行ファイルを呼ぶ場合は Windows 側から到達可能な作業ディレクトリを使う
         command = [executable, "exec", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
                    "-s", "read-only", "-m", model, "-o", "decision.json", "-"]
         env = {k: v for k, v in os.environ.items() if not k.startswith("AI_RELAY_")}
         subprocess.run(command, input=prompt.encode(), stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, cwd=cwd, env=env, timeout=180, check=True)
-        note = json.loads((Path(cwd) / "decision.json").read_text(encoding="utf-8-sig"))
+        decision_file = Path(cwd) / "decision.json"
+        if not decision_file.is_file():
+            raise ValueError("Missing GPT decision output")
+        note = json.loads(_strip_code_fence(decision_file.read_text(encoding="utf-8-sig")))
         if (not isinstance(note, dict) or note.get("result") not in ("pass", "fail")
                 or not isinstance(note.get("findings"), str) or not note["findings"].strip()):
             raise ValueError("Invalid GPT verdict")
@@ -72,6 +114,8 @@ def run(args):
 
         task = pkt["definition"]["expected_result"]
         if pkt["role"] == "implementer":
+            if not args.url:
+                raise ValueError("Missing --url for implementer")
             stage = "ollama"
             prior = pkt["secondary_check"] or {}
             prompt = task
@@ -81,9 +125,9 @@ def run(args):
                           "returning the corrected JSON.\n" + task)
             response = ollama(args.url, "/api/generate", dict(model=args.model, prompt=prompt,
                               stream=False, think=False, format=INVENTORY_SCHEMA, options={"temperature": 0}))
-            if not response.get("done") or response["model"] != args.model:
+            if not isinstance(response, dict) or not response.get("done") or not model_matches(response.get("model"), args.model):
                 raise ValueError("Incomplete generation")
-            obj = json.loads(response["response"])
+            obj = _validate_inventory(json.loads(response["response"]))
             inject = args.inject_first and not (pkt["self_report"] or {}).get("report_id")
             if inject:
                 obj["total_units"] = 12
@@ -92,17 +136,28 @@ def run(args):
             apply("submit", report_id="report-" + uuid.uuid4().hex, claim="pass",
                   summary="Injected total_units=12" if inject else "Ollama model submission", artifact_ids=[eid])
         else:
+            if not args.codex:
+                raise ValueError("Missing --codex for verifier")
             report_id = pkt["self_report"]["report_id"]
-            item = apply("inspect", report_id=report_id)["evidence"][0]
+            evidence_items = apply("inspect", report_id=report_id).get("evidence") or []
+            if len(evidence_items) != 1:
+                raise ValueError("Expected exactly one artifact")
+            item = evidence_items[0]
             raw = base64.b64decode(item["content_base64"], validate=True)
             if hashlib.sha256(raw).hexdigest() != item["sha256"]:
                 raise ValueError("Artifact digest mismatch")
+            if len(raw) > MAX_OBSERVED_BYTES:
+                raise ValueError("Artifact exceeds observed_result size limit")
+            try:
+                observed_text = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError("Artifact is not valid UTF-8") from exc
             stage = "gpt"
             note = gpt_review(args.codex, args.model, args.gpt_work_dir, task, raw)
             eid = attach("review_note", json.dumps(note).encode())
             apply("verify", report_id=report_id, verification_id="verify-" + uuid.uuid4().hex,
                   result=note["result"], method="artifact_inspection", findings=note["findings"],
-                  observed_result=raw.decode(), review_evidence_ids=[eid])
+                  observed_result=observed_text, review_evidence_ids=[eid])
         return 0
     except Exception as exc:
         kind = type(exc).__name__

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""1〜2枠の限られたAI環境向け 非AI（決定論的）進行オーケストレーター（プロトタイプ v0.8.0）。
+"""1〜2枠の限られたAI環境向け 非AI（決定論的）進行オーケストレーター（プロトタイプ v0.8.1）。
 
 Python 3.10+ 標準ライブラリのみ。台帳HTTP APIを監視し、依存グラフ・質問キュー・
 登録検査の実行状態を考慮して、実装担当または独立確認担当の固定CLIアダプターを
@@ -31,13 +31,18 @@ from execution_contract import RunContractError, identifier
 from relay import atomic_write
 
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 MODES = {"time_slice", "cross_review"}
 CONFIG_LIMIT = 1024 * 1024
 MAX_WORKERS = 16
 MAX_OUTPUT_BYTES = 65536
 RETRY_SECONDS = 30
 IMPLEMENT_STATUSES = {"changes_requested", "stale", "not_started", "in_progress"}
+# 進捗とみなす終端操作のみを役割別に許可する（evidence や inspect のみの途中終了は未進捗扱い）。
+PROGRESS_OPERATIONS = {
+    "implementer": {"submit", "question_open"},
+    "verifier": {"verify", "run_request", "question_open"},
+}
 
 
 class OrchestratorError(Exception):
@@ -651,6 +656,7 @@ class Orchestrator:
         }
 
     def _worker_progressed(self, packet, after, through):
+        allowed_ops = PROGRESS_OPERATIONS.get(packet.get("role"), {"submit", "verify", "run_request", "question_open"})
         while after < through:
             query = urlencode({"project_id": self.project_id, "after": after})
             page = self.client.request("GET", "/v1/events?" + query)
@@ -658,7 +664,8 @@ class Orchestrator:
                 if event["sequence"] > through:
                     return False
                 if (event["check_id"] != packet["check_id"]
-                        or event["principal_id"] != packet["principal_id"]):
+                        or event["principal_id"] != packet["principal_id"]
+                        or event["operation"] not in allowed_ops):
                     continue
                 if event["operation"] == "question_open":
                     return True
@@ -669,7 +676,10 @@ class Orchestrator:
                     return True
             if not page["has_more"]:
                 break
-            after = page["next_after"]
+            next_after = page.get("next_after")
+            if not isinstance(next_after, int) or next_after <= after:
+                break
+            after = next_after
         return False
 
     def run_cycle(self, *, max_tasks=4, dry_run=False, stop=None):
@@ -763,16 +773,21 @@ class Orchestrator:
                 kind = "TimeoutError" if exec_result["timed_out"] else "WorkerExit"
                 if exec_result["ok"]:
                     kind = "NoProgress"
-                # Only enum values from an explicit adapter diagnostic are published.
-                for line in exec_result.get("stderr_tail", "").splitlines():
-                    parts = line.split()
-                    if (len(parts) == 3 and parts[0] == "RELAY_FAILURE"
-                            and parts[1] in FAILURE_STAGES and parts[2] in FAILURE_KINDS):
-                        stage, kind = parts[1:]
+                else:
+                    # 異常終了時のみ、許可された enum 値に一致するアダプター診断を取り込む。
+                    for line in exec_result.get("stderr_tail", "").splitlines():
+                        parts = line.split()
+                        if (len(parts) == 3 and parts[0] == "RELAY_FAILURE"
+                                and parts[1] in FAILURE_STAGES and parts[2] in FAILURE_KINDS):
+                            stage, kind = parts[1:]
                 diagnostic = {k: packet[k] for k in ("project_id", "check_id", "check_revision",
                                                       "attempt_id", "owner_generation", "role", "principal_id")}
                 diagnostic.update(stage=stage, error_kind=kind)
-                self.client.apply("worker_failure", dict(diagnostic, request_id="failure-" + uuid.uuid4().hex))
+                try:
+                    self.client.apply("worker_failure", dict(diagnostic, request_id="failure-" + uuid.uuid4().hex))
+                except (ClientError, OSError) as exc:
+                    # 診断イベントの記録失敗で巡回全体やクールダウン適用を止めない。
+                    action_record["failure_record_error"] = str(exc)
                 action_record.update(stage=stage, error_kind=kind)
                 report["errors"] += 1
             else:

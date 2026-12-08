@@ -1,4 +1,4 @@
-# 台帳ランタイム v0.6.0 基盤契約
+# 台帳ランタイム v0.8.1 基盤契約
 
 設計ID: `SPEC-LEDGER-001` / API境界: `IF-LEDGER-001` / 表示境界: `IF-PROGRESS-001`
 
@@ -51,6 +51,7 @@ OS/ACLでDBと他担当のトークンを保護する責任はサービス運用
 | `principal_revoke` | `principal_id, reason` | adminのみ（bootstrap admin自身の失効は不可）。失効記録は追記専用で、以後の認証・新規割当・コマンド登録を拒否 |
 | `scope` | `project_id, scope_revision, reason, checks` | admin/coordinator |
 | `assign` | `project_id, check_id, role, principal_id, task_id, operation_id, attempt_id` | admin/coordinator。roleはimplementer/verifier |
+| `worker_failure` | `project_id, check_id, check_revision, owner_generation, attempt_id, role, principal_id, stage, error_kind` | admin/coordinator。登録済み割当と照合し、許可された `stage`（`adapter`, `model`, `review_model`, `ollama`, `evidence`, `submit`, `inspect`, `gpt`, `verify`）と `error_kind`（`TypeError`, `ValueError`, `KeyError`, `ClientError`, `OSError`, `TimeoutError`, `InvalidResponse`, `CommandFailed`, `WorkerExit`, `NoProgress`）のみを不変イベントへ記録（生の標準エラーやプロンプトは保存しない） |
 | `start` | `project_id, check_id, check_revision, owner_generation, attempt_id` | 割当済みimplementer |
 | `evidence` | `project_id, check_id, check_revision, owner_generation, attempt_id, evidence_id, kind, name, content_base64` | implementerのartifact / verifierのreview_note |
 | `submit` | `project_id, check_id, check_revision, owner_generation, attempt_id, report_id, claim, summary, artifact_ids, not_applicable_reason?` | 割当済みimplementer |
@@ -127,9 +128,9 @@ N/Aの申告と判定には理由を必須とし、claimと二次pass/N/Aの意�
 
 snapshotは以下のキーを返す（追加の説明キーは可）:
 
-- `project_id, scope_revision, snapshot_id, as_of, source_last_updated_at, sync_state`
+- `project_id, scope_revision, snapshot_id, as_of, source_last_updated_at, sync_state, questions_summary`
 - `checks`: 各行に定義、`check_revision`、`assignments`、`self_report`、`secondary_check`、
-  `display_status`、`blockers`、`stale_reasons`、`next_action`、`history_counts`。
+  `execution`、`registered_execution`（`independent_rerun` の登録検査定義）、`display_status`、`blockers`、`dependency_blockers`、`open_questions`、`tags`、`stale_reasons`、`next_action`、`history_counts`。
 - `summary`: `required_total, verified, not_applicable, denominator, percent, complete, status_counts`。
 - `entities`: entityごとの同じ集計。任意項目は別集計。
 

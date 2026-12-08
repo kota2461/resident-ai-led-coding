@@ -1,4 +1,4 @@
-# 非AI進行オーケストレーター v0.8.0 設計契約（プロトタイプ）
+# 非AI進行オーケストレーター v0.8.1 設計契約（プロトタイプ）
 
 設計ID: `SPEC-ORCH-001` / 実装: `runtime/orchestrator.py` / デモ: `runtime/orchestrator_demo.py`
 
@@ -85,7 +85,7 @@
    - `AI_RELAY_CHECK_ID`: 対象 `check_id`
 2. **作業パケット（`packet.json`）**: 対象チェックの定義・最新 `check_revision`・割当（`owner_generation`, `attempt_id`, `task_id`, `operation_id`）・直近の `self_report` / `secondary_check` / `execution`・対象チェックの未回答質問と解決済み質問（`resolved_questions` に選択肢と回答本文を含む）・役割別ガイドラインを構造化 JSON で渡す。
 3. **タイムアウトとプロセスグループ停止**: POSIX 環境では `start_new_session=True` で起動し、`timeout_seconds` 超過時はプロセスグループへ `SIGTERM` → `SIGKILL` を送る。
-4. **失敗クールダウン**: 起動失敗・非 0 終了・台帳未更新が起きたチェックにはクールダウン（既定 30 秒）を設定し、1 件の失敗で他のチェックの進行を止めない。
+4. **失敗クールダウンと診断記録**: 起動失敗・非 0 終了・台帳未更新が起きたチェックにはクールダウン（既定 30 秒）を設定し、1 件の失敗で他のチェックの進行を止めない。進捗とみなすのは役割ごとの終端操作（`implementer` は `submit` / `question_open`、`verifier` は `verify` / `run_request` / `question_open`）のみとし、`evidence` や `inspect` だけで終了したワーカーは未進捗（`NoProgress`）として扱う。異常終了時のみ `stderr` の許可済み enum 診断（`RELAY_FAILURE <stage> <error_kind>`）を取り込んで `worker_failure` へ記録し、`worker_failure` の記録自体が一時失敗してもクールダウン適用と他チェックの巡回を継続する。
 
 ## 6. CLI インタフェース
 

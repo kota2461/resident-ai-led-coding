@@ -369,6 +369,85 @@ class ReviewRegressionTests(unittest.TestCase):
                 self.assertTrue(new)
                 self.assertEqual(f.row(cid)["assignments"][role]["task_id"], assigned["task_id"])
 
+    def test_partial_evidence_only_exit_zero_is_not_progressed(self):
+        f = self.fixture
+        f.scope()
+        def evidence_only(adapter, packet, url):
+            f.op("evidence", {
+                "project_id": "demo", "check_id": packet["check_id"],
+                "check_revision": packet["check_revision"],
+                "owner_generation": packet["owner_generation"],
+                "attempt_id": packet["attempt_id"],
+                "evidence_id": "ev-partial", "kind": "artifact",
+                "name": "partial.json", "content_base64": "e30=",
+            }, "impl-a")
+            return {
+                "ok": True, "exit_code": 0, "timed_out": False, "duration_ms": 5,
+                "error": None, "stderr_tail": "RELAY_FAILURE evidence TypeError\n",
+            }
+        with mock.patch.object(orchestrator, "_run_adapter", side_effect=evidence_only):
+            cycle = self.service.run_cycle(max_tasks=1)
+        self.assertEqual(cycle["errors"], 1)
+        self.assertFalse(cycle["actions"][0]["progressed"])
+        # 正常終了(exit 0)かつ未進捗のときは stderr の診断で NoProgress を上書きしない。
+        self.assertEqual(cycle["actions"][0]["stage"], "adapter")
+        self.assertEqual(cycle["actions"][0]["error_kind"], "NoProgress")
+        self.assertIn("check-a", self.service.retry_at)
+
+    def test_worker_failure_apply_error_does_not_abort_cycle(self):
+        f = self.fixture
+        f.scope([f.definition("check-a"), f.definition("check-b")])
+        real_apply = self.client.apply.side_effect
+        def flaky_apply(op, payload):
+            if op == "worker_failure":
+                raise orchestrator.ClientError("temporary ledger error")
+            return real_apply(op, payload)
+        self.client.apply.side_effect = flaky_apply
+        calls = []
+        def run_per_check(adapter, packet, url):
+            calls.append(packet["check_id"])
+            if packet["check_id"] == "check-a":
+                return {"ok": False, "exit_code": 1, "timed_out": False, "duration_ms": 5,
+                        "error": "boom", "stderr_tail": "RELAY_FAILURE model ValueError\n"}
+            base = {k: packet[k] for k in ("project_id", "check_id", "check_revision",
+                                           "owner_generation", "attempt_id")}
+            f.op("evidence", dict(base, evidence_id="ev-b", kind="artifact",
+                                  name="b.json", content_base64="e30="), "impl-a")
+            f.op("submit", dict(base, report_id="rep-b", claim="pass",
+                                summary="ok", artifact_ids=["ev-b"]), "impl-a")
+            return {"ok": True, "exit_code": 0, "timed_out": False, "duration_ms": 5,
+                    "error": None, "stderr_tail": ""}
+        with mock.patch.object(orchestrator, "_run_adapter", side_effect=run_per_check):
+            cycle = self.service.run_cycle(max_tasks=2)
+        self.assertEqual(calls, ["check-a", "check-b"])
+        self.assertEqual(cycle["dispatched"], 2)
+        self.assertEqual(cycle["errors"], 1)
+        self.assertIn("temporary ledger error", cycle["actions"][0]["failure_record_error"])
+        self.assertEqual(cycle["actions"][0]["stage"], "model")
+        self.assertEqual(cycle["actions"][0]["error_kind"], "ValueError")
+        self.assertTrue(cycle["actions"][1]["progressed"])
+
+    def test_worker_progressed_breaks_on_non_advancing_cursor(self):
+        stalled_client = mock.Mock()
+        stalled_client.request.return_value = {"events": [], "has_more": True, "next_after": 5}
+        svc = orchestrator.Orchestrator(self.cfg, self.root / "state-stalled", stalled_client)
+        packet = {"check_id": "check-a", "principal_id": "impl-a", "role": "implementer",
+                  "attempt_id": "att-1", "owner_generation": 1, "check_revision": 1}
+        self.assertFalse(svc._worker_progressed(packet, 5, 10))
+        self.assertEqual(stalled_client.request.call_count, 1)
+
+    def test_provider_agnostic_failure_stages_are_accepted(self):
+        self.fixture.scope()
+        self.cfg["workers"][0]["implementer"]["argv"] = [
+            self.python, "-c", "import sys; print('RELAY_FAILURE model InvalidResponse', file=sys.stderr); sys.exit(1)",
+        ]
+        cycle = self.service.run_cycle(max_tasks=1)
+        self.assertEqual(cycle["errors"], 1)
+        event = self.client.request("GET", "/v1/events?after=0")["events"][-1]
+        self.assertEqual(event["operation"], "worker_failure")
+        self.assertEqual(event["data"]["stage"], "model")
+        self.assertEqual(event["data"]["error_kind"], "InvalidResponse")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
