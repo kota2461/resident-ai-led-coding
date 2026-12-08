@@ -1675,7 +1675,10 @@ class Ledger:
             next_action = None
         else:
             next_action = "担当を確認し、作業と一次確認を進める。"
-        return dict(check["definition"], project_id=check["project_id"], check_revision=check["check_revision"],
+        rejected_reports = {v["report_id"] for v in verifications
+                            if v["result"] == "fail" and v.get("accepted_current")
+                            and v["check_revision"] == check["check_revision"]}
+        return dict(check["definition"], rejected_reports_this_revision=len(rejected_reports), project_id=check["project_id"], check_revision=check["check_revision"],
                     assignments=assignments, self_report=self_report, secondary_check=secondary,
                     display_status=status, blockers=blockers, stale_reasons=sorted(set(stale_reasons)), tags=tags,
                     next_action=next_action, dependency_blockers=[], execution=execution,

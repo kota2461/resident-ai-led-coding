@@ -469,6 +469,13 @@ class Orchestrator:
                 for w in candidates:
                     if w["implementer"]["principal_id"] == existing_principal:
                         return w, w["implementer"]
+            if self.config["mode"] == "cross_review":
+                excluded, author_slots = self._author_workers(row)
+                reviewers = {w["worker_id"] for w in workers if w.get("verifier")
+                             and w["verifier"]["principal_id"] not in excluded
+                             and w["worker_id"] not in author_slots}
+                # Keep another review-capable slot free when choosing a new author.
+                candidates = [w for w in candidates if reviewers - {w["worker_id"]}] or candidates
             idx = self.state["implement_cursor"] % len(candidates)
             chosen = candidates[idx]
             return chosen, chosen["implementer"]
@@ -497,7 +504,7 @@ class Orchestrator:
         chosen = pool[idx]
         return chosen, chosen["verifier"]
 
-    def _collect_candidates(self, snapshot):
+    def _collect_candidates(self, snapshot, waiting_workers):
         """進行可能なチェックを実装系・確認系に分類し、上流依存優先で並べる。"""
         checks = snapshot.get("checks", [])
         weights = _downstream_weights(checks)
@@ -522,6 +529,7 @@ class Orchestrator:
                 continue
             worker, adapter = self._pick_worker(row, role)
             if worker is None:
+                waiting_workers.append({"check_id": cid, "role": role})
                 continue
             item = {
                 "check_id": cid, "role": role, "reason": reason,
@@ -541,9 +549,9 @@ class Orchestrator:
         verify_list.sort(key=lambda x: x["sort_key"])
         return implement_list, verify_list, waiting_for_runner, skipped_cooldown
 
-    def _select_next(self, snapshot):
+    def _select_next(self, snapshot, waiting_workers):
         """現在モードとフェーズに従い、次に起動すべき 1 件を決定する。"""
-        impl_list, verify_list, waiting_runner, skipped_cooldown = self._collect_candidates(snapshot)
+        impl_list, verify_list, waiting_runner, skipped_cooldown = self._collect_candidates(snapshot, waiting_workers)
         mode = self.config["mode"]
         batch_limit = self.config["batch_limit"]
 
@@ -681,7 +689,26 @@ class Orchestrator:
             after = next_after
         return False
 
-    def run_cycle(self, *, max_tasks=4, dry_run=False, stop=None):
+    def _review_question(self, candidate, every, questions):
+        row = candidate["row"]
+        count = row.get("rejected_reports_this_revision", 0)
+        if not every or candidate["reason"] != "changes_requested" or not count or count % every:
+            return None
+        identity = [self.project_id, row["check_id"], row["check_revision"], count]
+        key = "review-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        if any(q["question_id"] == key for q in questions.get("resolved_questions", [])):
+            return None
+        return {
+            "request_id": key, "question_id": key, "project_id": self.project_id,
+            "check_id": row["check_id"], "mode": "blocking",
+            "title": "差し戻しが続いています",
+            "question": f"この版で{count}件の提出が差し戻されました。次に直す箇所と方針を指定してください。",
+            "options": [{"id": "revise", "label": "指示を追加して再制作", "summary": "回答を次の担当へ渡す"}],
+            "default_behavior": "この項目を保留し、独立した他の項目を進める",
+            "impact": "対象チェックとその依存先",
+        }
+
+    def run_cycle(self, *, max_tasks=4, dry_run=False, stop=None, review_interval=0):
         """1巡回（最大 max_tasks 件）を実行し、構造化レポートを返す。"""
         stop = stop or (lambda: False)
         now = time.monotonic()
@@ -708,11 +735,14 @@ class Orchestrator:
                 report["status"] = "complete"
                 break
 
-            candidate, waiting_runner, skipped_cooldown = self._select_next(snapshot)
+            report["waiting_for_worker"] = []
+            candidate, waiting_runner, skipped_cooldown = self._select_next(snapshot, report["waiting_for_worker"])
             report["waiting_for_runner"] = waiting_runner
             if candidate is None:
                 if waiting_runner:
                     report["status"] = "waiting_for_runner"
+                elif report["waiting_for_worker"]:
+                    report["status"] = "waiting_for_worker"
                 elif report["open_questions"]:
                     report["status"] = "waiting_for_user"
                 elif skipped_cooldown:
@@ -729,15 +759,35 @@ class Orchestrator:
                 "principal_id": candidate["adapter"]["principal_id"],
                 "downstream_weight": candidate["downstream_weight"],
             }
+            question = self._review_question(candidate, review_interval, q_view)
+            if question and dry_run:
+                report["status"] = "waiting_for_user"
+                report["planned_question"] = question
+                break
             if dry_run:
                 report["status"] = "planned"
                 report["actions"].append(action_plan)
                 break
 
             before_seq = snapshot.get("source_sequence", 0)
-            assignment, newly_assigned = self._ensure_assignment(
-                candidate["row"], candidate["role"], candidate["adapter"]["principal_id"]
-            )
+            try:
+                if question:
+                    self.client.apply("question_open", question)
+                    report["status"] = "waiting_for_user"
+                    report["open_questions"].append({k: question[k] for k in ("question_id", "mode", "check_id", "title")})
+                    continue
+                assignment, newly_assigned = self._ensure_assignment(
+                    candidate["row"], candidate["role"], candidate["adapter"]["principal_id"]
+                )
+            except (ClientError, OSError) as exc:
+                # A timed-out write may already have committed. Re-read the ledger before retrying.
+                self.retry_at[candidate["check_id"]] = time.monotonic() + RETRY_SECONDS
+                report["errors"] += 1
+                report["status"] = "cooling_down"
+                report["actions"].append(dict(action_plan, ok=False, progressed=False,
+                                              stage="question_open" if question else "assign",
+                                              error=str(exc), retry_after_seconds=RETRY_SECONDS))
+                continue
             if newly_assigned:
                 if candidate["role"] == "implementer":
                     self.state["implement_cursor"] += 1
@@ -812,6 +862,7 @@ def parser():
     result.add_argument("--state-dir", required=True, help="Directory for orchestrator scheduling state")
     result.add_argument("--dry-run", action="store_true", help="Plan the next action without modifying ledger or launching workers")
     result.add_argument("--once", action="store_true", help="Run one bounded cycle then exit")
+    result.add_argument("--review-interval", type=int, default=0, help="Ask for guidance every N rejected submissions per check revision (0 disables)")
     result.add_argument("--interval", type=float, default=5, help="Seconds between cycles in daemon mode (1-3600)")
     result.add_argument("--max-tasks", type=int, default=4, help="Maximum worker launches per cycle (1-50)")
     return result
@@ -819,6 +870,9 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if args.review_interval < 0:
+        print("--review-interval must be non-negative", file=sys.stderr)
+        return 2
     if not 1 <= args.interval <= 3600:
         print(json.dumps({"error": "--interval must be 1-3600 seconds"}), file=sys.stderr, flush=True)
         return 2
@@ -846,7 +900,8 @@ def main(argv=None):
     try:
         while not stopping:
             try:
-                report = service.run_cycle(max_tasks=args.max_tasks, dry_run=args.dry_run, stop=lambda: stopping)
+                report = service.run_cycle(max_tasks=args.max_tasks, dry_run=args.dry_run, stop=lambda: stopping,
+                                           review_interval=args.review_interval)
             except (OrchestratorError, ClientError, OSError) as exc:
                 print(json.dumps({"error": str(exc), "status": "error"}, ensure_ascii=False), file=sys.stderr, flush=True)
                 if args.once or args.dry_run:

@@ -323,9 +323,72 @@ class ReviewRegressionTests(unittest.TestCase):
         f.ready()
         self.cfg["mode"] = "cross_review"
         self.cfg["workers"].append({"worker_id": "agent-b", "implementer": {"principal_id": "impl-b"}})
-        self.assertEqual(self.service.run_cycle()["dispatched"], 0)
+        waiting = self.service.run_cycle()
+        self.assertEqual(waiting["dispatched"], 0)
+        self.assertEqual(waiting["status"], "waiting_for_worker")
+        self.assertEqual(waiting["waiting_for_worker"], [{"check_id": "check-a", "role": "verifier"}])
         self.cfg["mode"] = "time_slice"
         self.assertEqual(self.service.run_cycle(dry_run=True)["actions"][0]["worker_id"], "agent-a")
+
+    def test_new_assignment_keeps_the_only_review_capable_slot_free(self):
+        f = self.fixture
+        f.scope([f.definition(contributors=[])])
+        self.cfg["mode"] = "cross_review"
+        self.cfg["workers"].append({"worker_id": "agent-b", "implementer": {"principal_id": "impl-b"}})
+        plan = self.service.run_cycle(dry_run=True)
+        self.assertEqual(plan["actions"][0]["worker_id"], "agent-b")
+        f.assign(who="impl-b")
+        f.submit()
+        plan = self.service.run_cycle(dry_run=True)
+        self.assertEqual(plan["actions"][0]["worker_id"], "agent-a")
+
+    def test_review_budget_waits_for_guidance_while_other_work_continues(self):
+        f = self.fixture
+        f.scope([f.definition(method="artifact_inspection"), f.definition("check-b")])
+        report = f.ready()
+        # Two reviews of one report consume just one unit of budget.
+        for _ in range(2):
+            f.op("verify", f.verification_payload(report, result="fail"), "verify-a")
+        self.assertEqual(f.row()["rejected_reports_this_revision"], 1)
+        planned = self.service.run_cycle(review_interval=1, dry_run=True)
+        key = planned["planned_question"]["question_id"]
+        self.assertEqual(self.client.questions("demo")["open_questions"], [])
+        cycle = self.service.run_cycle(review_interval=1, max_tasks=2)
+        self.assertEqual([a["check_id"] for a in cycle["actions"]], ["check-b"])
+        self.assertEqual([q["question_id"] for q in cycle["open_questions"]], [key])
+        # Reopening the scheduler preserves the pending question and the failed verdict.
+        service = orchestrator.Orchestrator(self.cfg, self.root / "state", self.client)
+        self.assertEqual(service.run_cycle(review_interval=1, dry_run=True)["actions"][0]["check_id"], "check-b")
+        f.op("question_answer", {"project_id": "demo", "question_id": key, "status": "answered",
+             "selected_option": "revise", "answer": "Correct the final paragraph"}, "coord")
+        resumed = service.run_cycle(review_interval=1, dry_run=True)
+        self.assertEqual(resumed["actions"][0]["reason"], "changes_requested")
+        self.assertEqual(f.snapshot()["summary"]["verified"], 0)
+        f.revise()
+        self.assertEqual(f.row()["rejected_reports_this_revision"], 0)
+
+    def test_assignment_response_loss_isolated_and_existing_assignment_reused(self):
+        f = self.fixture
+        f.scope([f.definition(), f.definition("check-b")])
+        apply = self.client.apply.side_effect
+        def delayed(op, data):
+            response = apply(op, data)
+            if op == "assign" and data["check_id"] == "check-a":
+                raise orchestrator.ClientError("response lost")
+            return response
+        self.client.apply.side_effect = delayed
+        cycle = self.service.run_cycle(max_tasks=2)
+        self.assertEqual(cycle["actions"][0]["stage"], "assign")
+        self.assertEqual(cycle["actions"][1]["check_id"], "check-b")
+        self.assertEqual(cycle["dispatched"], 1)
+        assigned = f.row()["assignments"]["implementer"]
+        with mock.patch.object(orchestrator.time, "monotonic", wraps=orchestrator.time.monotonic) as clock:
+            clock.return_value = self.service.retry_at["check-a"] + orchestrator.RETRY_SECONDS + 1
+            with mock.patch.object(orchestrator, "_run_adapter", return_value={
+                    "ok": True, "timed_out": False, "exit_code": 0, "duration_ms": 1, "error": ""}):
+                recovered = self.service.run_cycle(max_tasks=1)["actions"][0]
+        self.assertFalse(recovered["newly_assigned"])
+        self.assertEqual(recovered["attempt_id"], assigned["attempt_id"])
 
     def test_fresh_worker_receives_only_target_answer(self):
         f = self.fixture
