@@ -25,13 +25,12 @@ import time
 import uuid
 from urllib.parse import urlencode
 
-from checklist import Client, ClientError
+from checklist import VERSION, Client, ClientError
 from ledger import FAILURE_KINDS, FAILURE_STAGES
 from execution_contract import RunContractError, identifier
 from relay import atomic_write
 
 
-VERSION = "0.8.1"
 MODES = {"time_slice", "cross_review"}
 CONFIG_LIMIT = 1024 * 1024
 MAX_WORKERS = 16
